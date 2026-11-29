@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>MiniFaner.Service</RootNamespace>
+    <AssemblyName>MiniFanerSvc</AssemblyName>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <SelfContained>false</SelfContained>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MiniFaner.Core\MiniFaner.Core.csproj" />
+  </ItemGroup>
+</Project>

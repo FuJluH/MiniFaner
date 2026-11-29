@@ -1,0 +1,13 @@
+bin/
+obj/
+publish/
+keys/
+*.user
+*.suo
+.vs/
+artifacts/
+TestResults/
+dist/
+*.dmp
+*.zip
+*.log

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <RootNamespace>MiniFaner.Core</RootNamespace>
+    <AssemblyName>MiniFaner.Core</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableDefaultNoneItems>false</EnableDefaultNoneItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="MiniFaner.Tests" Key="0024000004800000940000000602000000240000525341310004000001000100cd7f74ea362494dd1929794fe64f9664693f79bc2db13fd6552c388c87acb6e178f40d4cad5d40a439d9be9da2c1db8d99c323cd0974de70fa514b890abd67917ed3e296454c7a22ed886ff8c6573f29cb813e975ad55fd58557743970846da067004f802c85553b9616836a390a6fbe3be065f0397453891a637565b8479ac7" />
+  </ItemGroup>
+</Project>
