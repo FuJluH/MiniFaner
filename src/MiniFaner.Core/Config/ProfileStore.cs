@@ -7,6 +7,10 @@ namespace MiniFaner.Core.Config;
 
 public sealed class ProfileStore
 {
+    static readonly char[] MojibakeMarks = { 'Ð', 'Ñ', 'Â', 'Ã' };
+
+    internal const int MaxWarnings = 64;
+
     readonly string _directory;
     readonly List<EngineProfile> _profiles = new();
     readonly List<string> _warnings = new();
@@ -21,6 +25,16 @@ public sealed class ProfileStore
     public IReadOnlyList<string> Warnings => _warnings;
 
     public string Directory => _directory;
+
+    void AddWarning(string warning)
+    {
+        if (_warnings.Count >= MaxWarnings)
+        {
+            return;
+        }
+
+        _warnings.Add(warning);
+    }
 
     public void Load(int modelMaxDuty)
     {
@@ -37,7 +51,7 @@ public sealed class ProfileStore
         }
         catch (Exception ex)
         {
-            _warnings.Add(L.F("каталог профилей недоступен: {0}", "profile directory is not accessible: {0}", ex.Message));
+            AddWarning(L.F("каталог профилей недоступен: {0}", "profile directory is not accessible: {0}", ex.Message));
         }
 
         string[] files;
@@ -47,7 +61,7 @@ public sealed class ProfileStore
         }
         catch (Exception ex)
         {
-            _warnings.Add(L.F("чтение каталога профилей не удалось: {0}", "reading the profile directory failed: {0}", ex.Message));
+            AddWarning(L.F("чтение каталога профилей не удалось: {0}", "reading the profile directory failed: {0}", ex.Message));
             files = Array.Empty<string>();
         }
 
@@ -72,11 +86,11 @@ public sealed class ProfileStore
                 profile.Normalize(modelMaxDuty);
                 if (Save(profile, modelMaxDuty, out string error))
                 {
-                    _warnings.Add(L.F("создан профиль по умолчанию «{0}»", "default profile {0} created", profile.Name));
+                    AddWarning(L.F("создан профиль по умолчанию «{0}»", "default profile {0} created", profile.Name));
                 }
                 else
                 {
-                    _warnings.Add(L.F("не удалось создать профиль «{0}»: {1}", "failed to create profile {0}: {1}", profile.Name, error));
+                    AddWarning(L.F("не удалось создать профиль «{0}»: {1}", "failed to create profile {0}: {1}", profile.Name, error));
                     _profiles.Add(profile);
                 }
             }
@@ -91,14 +105,14 @@ public sealed class ProfileStore
             EngineProfile? profile = JsonSerializer.Deserialize<EngineProfile>(json, ConfigStore.JsonOptions);
             if (profile == null || string.IsNullOrWhiteSpace(profile.Name))
             {
-                _warnings.Add(L.F("профиль {0} пуст или без имени", "profile {0} is empty or has no name", Path.GetFileName(file)));
+                AddWarning(L.F("профиль {0} пуст или без имени", "profile {0} is empty or has no name", Path.GetFileName(file)));
                 return null;
             }
 
             List<string> fanStopErrors = profile.ValidateFanStop();
             if (fanStopErrors.Count > 0)
             {
-                _warnings.Add(L.F("профиль {0} отклонён: {1}", "profile {0} rejected: {1}", Path.GetFileName(file), string.Join("; ", fanStopErrors)));
+                AddWarning(L.F("профиль {0} отклонён: {1}", "profile {0} rejected: {1}", Path.GetFileName(file), string.Join("; ", fanStopErrors)));
                 return null;
             }
 
@@ -106,7 +120,7 @@ public sealed class ProfileStore
         }
         catch (Exception ex)
         {
-            _warnings.Add(L.F("профиль {0} не прочитан: {1}", "profile {0} could not be read: {1}", Path.GetFileName(file), ex.Message));
+            AddWarning(L.F("профиль {0} не прочитан: {1}", "profile {0} could not be read: {1}", Path.GetFileName(file), ex.Message));
             return null;
         }
     }
@@ -134,25 +148,71 @@ public sealed class ProfileStore
         return _profiles.Find(profile => string.Equals(EngineProfile.BuiltinId(profile.Name), wanted, StringComparison.OrdinalIgnoreCase));
     }
 
-    public EngineProfile GetOrEnsure(string name, int modelMaxDuty)
+    public EngineProfile? FindSlug(string value)
     {
-        EngineProfile? found = Find(name);
+        string wanted = Slug(value);
+        if (wanted.Length == 0)
+        {
+            return null;
+        }
+
+        return _profiles.Find(profile => string.Equals(Slug(profile.Name), wanted, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public EngineProfile? Resolve(string? value)
+    {
+        EngineProfile? found = ResolveOnce(value);
         if (found != null)
         {
             return found;
         }
 
-        EngineProfile? alias = FindBuiltin(EngineProfile.BuiltinId(name));
-        if (alias != null)
+        string text = (value ?? string.Empty).Trim();
+        string repaired = RepairMojibake(text);
+        return string.Equals(repaired, text, StringComparison.Ordinal) ? null : ResolveOnce(repaired);
+    }
+
+    public static string KeyOf(EngineProfile profile)
+    {
+        string id = EngineProfile.BuiltinId(profile.Name);
+        return id.Length > 0 ? id : (profile.Name ?? string.Empty).Trim();
+    }
+
+    EngineProfile? ResolveOnce(string? value)
+    {
+        string text = (value ?? string.Empty).Trim();
+        if (text.Length == 0)
         {
-            alias.Normalize(modelMaxDuty);
-            return alias;
+            return null;
+        }
+
+        return Find(text) ?? FindBuiltin(EngineProfile.BuiltinId(text)) ?? FindSlug(text);
+    }
+
+    static string RepairMojibake(string text)
+    {
+        if (text.IndexOfAny(MojibakeMarks) < 0)
+        {
+            return text;
+        }
+
+        string repaired = Encoding.UTF8.GetString(Encoding.Latin1.GetBytes(text));
+        return repaired.IndexOf('\uFFFD') >= 0 ? text : repaired;
+    }
+
+    public EngineProfile GetOrEnsure(string name, int modelMaxDuty)
+    {
+        EngineProfile? found = Resolve(name);
+        if (found != null)
+        {
+            found.Normalize(modelMaxDuty);
+            return found;
         }
 
         EngineProfile fallback = FindBuiltin("quiet") ?? _profiles.FirstOrDefault() ?? EngineProfile.CreateBuiltin("quiet", modelMaxDuty);
         if (!string.IsNullOrWhiteSpace(name))
         {
-            _warnings.Add(L.F("профиль «{0}» не найден, используется «{1}»", "profile {0} not found, using {1}", name, fallback.Name));
+            AddWarning(L.F("профиль «{0}» не найден, используется «{1}»", "profile {0} not found, using {1}", name, fallback.Name));
         }
 
         fallback.Normalize(modelMaxDuty);
@@ -175,7 +235,10 @@ public sealed class ProfileStore
         }
 
         List<string> warnings = profile.Normalize(modelMaxDuty);
-        _warnings.AddRange(warnings);
+        foreach (string warning in warnings)
+        {
+            AddWarning(warning);
+        }
         try
         {
             System.IO.Directory.CreateDirectory(_directory);
@@ -202,7 +265,7 @@ public sealed class ProfileStore
     public bool Delete(string name, out string error)
     {
         error = string.Empty;
-        EngineProfile? existing = Find(name);
+        EngineProfile? existing = Resolve(name);
         if (existing == null)
         {
             error = L.T("профиль не найден", "profile not found");

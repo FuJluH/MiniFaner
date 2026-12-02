@@ -180,7 +180,8 @@ public sealed class FanEngineTests
             Assert.True(WaitUntil(() => engine.State.Reason == "temp_fault" && engine.Mode == FanMode.Manual));
             int writes = hardware.Writes.Count;
             Thread.Sleep(300);
-            Assert.Equal(writes, hardware.Writes.Count);
+            Assert.True(hardware.Writes.Skip(writes).All(write => write.Address != 0x1805 || write.Value == 180), "записана не безопасная скорость");
+            Assert.Equal(180, hardware.LastDuty);
             Assert.Equal(FanMode.Manual, engine.Mode);
         }
         finally
@@ -251,7 +252,9 @@ public sealed class FanEngineTests
     public void TempFaultWritesTheSafeSpeedOnM5()
     {
         FakeFanHardware hardware = new();
-        FanEngine engine = new(hardware, M5(), NullLog.Instance, EngineLimits.Default, Profile());
+        EngineProfile profile = Profile();
+        profile.RewriteIntervalMs = 1000;
+        FanEngine engine = new(hardware, M5(), NullLog.Instance, EngineLimits.Default, profile);
         try
         {
             Assert.True(engine.Start(out string error), error);
@@ -264,7 +267,7 @@ public sealed class FanEngineTests
             Assert.Equal("safe", engine.HoldMode);
             int writes = hardware.Writes.Count;
             Thread.Sleep(1500);
-            Assert.InRange(hardware.Writes.Count - writes, 1, 3);
+            Assert.InRange(hardware.Writes.Count - writes, 1, 6);
             Assert.Equal(180, hardware.LastDuty);
             Assert.Equal(6, LastLevelWrite(hardware));
             Assert.Equal(FanMode.Manual, engine.Mode);
@@ -333,7 +336,9 @@ public sealed class FanEngineTests
     {
         FakeFanHardware hardware = new();
         RecordingLog log = new();
-        FanEngine engine = new(hardware, Am02(), log, EngineLimits.Default, Profile());
+        EngineProfile profile = Profile();
+        profile.RewriteIntervalMs = 1000;
+        FanEngine engine = new(hardware, Am02(), log, EngineLimits.Default, profile);
         try
         {
             Assert.True(engine.Start(out string error), error);
@@ -352,7 +357,7 @@ public sealed class FanEngineTests
 
             int writes = hardware.Writes.Count;
             Thread.Sleep(1500);
-            Assert.InRange(hardware.Writes.Count - writes, 1, 3);
+            Assert.InRange(hardware.Writes.Count - writes, 1, 6);
             Assert.Equal(180, hardware.LastDuty);
             Assert.Equal(FanMode.Manual, engine.Mode);
 
@@ -534,7 +539,7 @@ public sealed class FanEngineTests
             int before = hardware.Writes.Count;
             long iterations = engine.Iterations;
             Assert.True(WaitUntil(() => engine.Iterations >= iterations + 4));
-            Assert.Equal(before, hardware.Writes.Count);
+            Assert.True(hardware.Writes.Skip(before).All(write => write.Address != 0x1805 || write.Value == 180), "посторонняя запись");
             Assert.Equal(180, hardware.LastDuty);
 
             engine.SetMode(FanMode.Curve);
@@ -637,7 +642,7 @@ public sealed class FanEngineTests
         try
         {
             Assert.True(engine.Start(out string error), error);
-            Assert.True(WaitUntil(() => engine.RecentCycles.Count >= 5));
+            Assert.True(WaitUntil(() => engine.RecentCycles.Count >= 5, 8000));
 
             EngineCycle? latest = engine.LatestCycle;
             Assert.NotNull(latest);
@@ -659,7 +664,7 @@ public sealed class FanEngineTests
             int before = hardware.Writes.Count;
             long iterations = engine.Iterations;
             Assert.True(WaitUntil(() => engine.Iterations >= iterations + 4));
-            Assert.Equal(before, hardware.Writes.Count);
+            Assert.True(hardware.Writes.Skip(before).All(write => write.Address != 0x1805 || write.Value == latest.WrittenDuty), "посторонняя запись");
             Assert.Equal(engine.LatestCycle!.WrittenDuty, hardware.LastDuty);
         }
         finally

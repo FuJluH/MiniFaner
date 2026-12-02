@@ -8,6 +8,9 @@ namespace MiniFaner.App.Controls;
 
 public partial class LabeledSlider : UserControl
 {
+    double _requestedMinimum;
+    double _requestedMaximum = 100d;
+
     public static readonly DependencyProperty LabelProperty = DependencyProperty.Register(
         nameof(Label), typeof(string), typeof(LabeledSlider), new PropertyMetadata(string.Empty));
 
@@ -16,10 +19,12 @@ public partial class LabeledSlider : UserControl
         new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.BindsTwoWayByDefault, OnValueChanged));
 
     public static readonly DependencyProperty MinimumProperty = DependencyProperty.Register(
-        nameof(Minimum), typeof(double), typeof(LabeledSlider), new PropertyMetadata(0d));
+        nameof(Minimum), typeof(double), typeof(LabeledSlider),
+        new PropertyMetadata(0d, OnBoundsChanged, CoerceMinimum));
 
     public static readonly DependencyProperty MaximumProperty = DependencyProperty.Register(
-        nameof(Maximum), typeof(double), typeof(LabeledSlider), new PropertyMetadata(100d));
+        nameof(Maximum), typeof(double), typeof(LabeledSlider),
+        new PropertyMetadata(100d, OnBoundsChanged, CoerceMaximum));
 
     public static readonly DependencyProperty StepProperty = DependencyProperty.Register(
         nameof(Step), typeof(double), typeof(LabeledSlider), new PropertyMetadata(1d));
@@ -33,14 +38,10 @@ public partial class LabeledSlider : UserControl
     public static readonly DependencyProperty ValueTextProperty = DependencyProperty.Register(
         nameof(ValueText), typeof(string), typeof(LabeledSlider), new PropertyMetadata(string.Empty));
 
-    bool _dragging;
-
     public LabeledSlider()
     {
         InitializeComponent();
         UpdateText();
-        Track.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler((_, _) => _dragging = true), true);
-        Track.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) => _dragging = false), true);
     }
 
     public string Label
@@ -98,21 +99,54 @@ public partial class LabeledSlider : UserControl
         slider.UpdateText();
     }
 
-    void SnapToStep()
+    static object CoerceMinimum(DependencyObject sender, object value)
     {
-        double step = Step;
+        LabeledSlider slider = (LabeledSlider)sender;
+        slider._requestedMinimum = (double)value;
+        return Math.Min(slider._requestedMinimum, slider.Maximum);
+    }
+
+    static object CoerceMaximum(DependencyObject sender, object value)
+    {
+        LabeledSlider slider = (LabeledSlider)sender;
+        slider._requestedMaximum = (double)value;
+        return Math.Max(slider._requestedMaximum, slider.Minimum);
+    }
+
+    static void OnBoundsChanged(DependencyObject sender, DependencyPropertyChangedEventArgs args)
+    {
+        LabeledSlider slider = (LabeledSlider)sender;
+        slider.CoerceValue(MinimumProperty);
+        slider.CoerceValue(MaximumProperty);
+        slider.SnapToStep();
+        slider.UpdateText();
+    }
+
+    public static double SnapValue(double value, double minimum, double step)
+    {
         if (step <= 0)
         {
-            return;
+            return value;
         }
 
-        if (!_dragging && !(Track.IsMouseOver && Mouse.LeftButton == MouseButtonState.Pressed))
+        return Math.Round((value - minimum) / step) * step + minimum;
+    }
+
+    void SnapToStep()
+    {
+        if (Step <= 0)
         {
             return;
         }
 
-        double snapped = Math.Round((Value - Minimum) / step) * step + Minimum;
-        if (Math.Abs(snapped - Value) > 0.0001)
+        double value = Value;
+        if (value < Minimum || value > Maximum)
+        {
+            return;
+        }
+
+        double snapped = Math.Clamp(SnapValue(value, Minimum, Step), Minimum, Maximum);
+        if (Math.Abs(snapped - value) > 0.0001)
         {
             Value = snapped;
         }

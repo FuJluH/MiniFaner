@@ -12,5 +12,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\MiniFaner.Core\MiniFaner.Core.csproj" />
+    <ProjectReference Include="..\..\src\MiniFaner.App\MiniFaner.App.csproj" />
   </ItemGroup>
 </Project>

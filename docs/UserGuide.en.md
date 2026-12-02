@@ -1,6 +1,6 @@
 # MiniFaner User Guide
 
-Version 1.0.1. The guide is meant for local use without internet access.
+Version 1.0.2. The guide is meant for local use without internet access.
 
 MiniFaner controls the fan of the FIREBAT AM02 and GMKtec M5 Plus laptops. The `MiniFanerSvc` service keeps the fan under control after the window is closed, and the `MiniFaner.exe` interface shows telemetry and changes settings.
 
@@ -33,16 +33,16 @@ FIREBAT AM02 and GMKtec M5 Plus are detected automatically. Other machines can b
 
 ## 2. Service installation
 
-The service is installed by `MiniFanerSetup-1.0.1.exe` or from the interface when the program runs from the portable archive.
+The service is installed by `MiniFanerSetup-1.0.2.exe` or from the interface when the program runs from the portable archive.
 
 **Installer.** The recommended way; administrator rights are required.
 
-1. Run `MiniFanerSetup-1.0.1.exe` and confirm the UAC prompt. Release files are Authenticode signed; SmartScreen may warn until the certificate gains reputation.
+1. Run `MiniFanerSetup-1.0.2.exe` and confirm the UAC prompt. Release files are Authenticode signed; SmartScreen may warn until the certificate gains reputation.
 2. Choose the installer language and the folder: `C:\Program Files\MiniFaner` by default.
 3. Tick "Install PawnIO 2.2.0 if it is missing" when the driver is absent; if the task is cleared, the wizard asks for consent in a separate dialog, and declining stops the installation with an explanation.
 4. Click "Install": the installer closes the interface, removes the previous service, copies the files, creates the shortcuts and registers the service. Leave "Run MiniFaner" ticked to open the interface without a second UAC prompt.
 
-**From the portable archive.** Unpack `MiniFaner-1.0.1.zip` completely to any location, run `MiniFaner.exe` and click "Install service" on the **Overview** screen or in **Settings → Service**, then confirm UAC.
+**From the portable archive.** Unpack `MiniFaner-1.0.2.zip` completely to any location, run `MiniFaner.exe` and click "Install service" on the **Overview** screen or in **Settings → Service**, then confirm UAC.
 
 The service is always registered in `%ProgramFiles%\MiniFaner`, even when the archive is unpacked into `Downloads`: the service is not installed from user folders. Running the installer again or clicking "Install service" again updates the files, and the data in `%ProgramData%\MiniFaner` is kept. The service starts automatically with a delay and restarts after a failure.
 
@@ -150,15 +150,14 @@ Available in Curve mode only and not for the standard "Maximum" profile.
 The "Quiet" profile ships with the stop enabled at 65 °C; in "Balanced" and "Maximum" it is off.
 
 - **Stop threshold** — 30..70 °C.
-- **Hysteresis** — 2..5 °C.
-- **Start speed** — 11..33 %.
+- **Hysteresis** — 2..10 °C, 8 °C by default.
 
-The fan stops when the temperature falls below the threshold minus the hysteresis, and starts again when the threshold is reached, briefly holding the start speed. After the guard, stopping is allowed only below 80 °C.
+The fan stops when the temperature falls below the threshold minus the hysteresis, and starts again when the threshold is reached at once with the working speed, with no start-speed hold. The duty is rewritten about once a second, and the read-back runs once every 5 s and is needed only to detect a loss of control. After the guard, stopping is allowed only below 80 °C.
 
 ### 6.7 Polling intervals
 
-- **Temperature polling** — 100..3000 ms, step 250, 500 by default.
-- **RPM polling** — 250..3000 ms, step 250, 1000 by default.
+- **Temperature polling** — 100..5000 ms, step 50, 500 by default.
+- **RPM polling** — 250..10000 ms, step 250, 1000 by default.
 
 Polling the temperature less often than every 850 ms delays the guard and the curve response, so 850 ms or faster is recommended.
 
@@ -301,14 +300,13 @@ The service can also be removed from the interface: **Overview** → "Remove ser
 | Maximum speed | 10..100 % | 100 % |
 | Manual speed | 10..100 % | 67 % |
 | Curve points | up to 16 | — |
-| Temperature polling | 100..3000 ms | 500 ms |
-| RPM polling | 250..3000 ms | 1000 ms |
+| Temperature polling | 100..5000 ms | 500 ms |
+| RPM polling | 250..10000 ms | 1000 ms |
 | Speed hold (`sync.enabled`) | on or off | on |
 | Rate limit | 0..255 units/s | 20 units/s |
 | Smoothing | 0..10 | 6 |
 | Stop: threshold | 30..70 °C | 55 °C |
-| Stop: hysteresis | 2..5 °C | 3 °C |
-| Stop: start speed | 11..33 % | 20 % |
+| Stop: hysteresis | 2..10 °C | 8 °C |
 | Hard release | 95 °C | — |
 | Stop blocking | 80 °C | — |
 
@@ -326,7 +324,7 @@ The service can also be removed from the interface: **Overview** → "Remove ser
 
 In portable mode the data lives next to `MiniFaner.exe`. The `MINIFANER_DATA` variable moves the data to another folder.
 
-Service commands: `MiniFanerSvc.exe --status`, `--start`, `--stop`, `--console`, `--selfcheck`.
+Service commands: `MiniFanerSvc.exe --status`, `--start`, `--stop`, `--console`, `--selfcheck`, `--verify-model` (resets the model verification cache, so the next check runs in full).
 
 ## Appendix C. Safety
 

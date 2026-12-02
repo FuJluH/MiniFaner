@@ -11,7 +11,7 @@ public sealed class LevelRegisterTests
     [Fact]
     public void FirmwareSpeedAboveTheHardLimitWithZeroRpmIsCorrected()
     {
-        using FakeEc ec = new() { Temp = 50, FirmwareDuty = 229, RpmOverride = 0 };
+        using FakeEc ec = new() { Temp = 50, FirmwareDuty = 229, RpmOverride = 0, FirmwareRewriteMs = 200 };
         CountingLog log = new();
         using FanEngine engine = new(ec, ModelCatalog.CreateAm02(), log, EngineLimits.Default, HoldProfile(), new SyncOptions());
         Assert.True(engine.Start(out string error), error);
@@ -19,7 +19,7 @@ public sealed class LevelRegisterTests
         engine.SetManualDuty(120);
 
         Assert.True(WaitUntil(() => ec.LastWrittenDuty == 180, 8000), "записано " + ec.LastWrittenDuty);
-        Assert.True(log.CountEither("выше предела", "above the ") >= 1);
+        Assert.True(log.CountEither("обороты равны нулю", "rpm is zero") >= 1);
         List<int> duties = DutyWrites(ec, 0);
         Assert.Contains(180, duties);
         Assert.DoesNotContain(duties, duty => duty > MachineModel.HardDutyCeiling);

@@ -39,15 +39,15 @@ public sealed class ProfileDraft : ObservableObject
     int _minDuty = 18;
     int _maxDuty = 180;
     int _guardTemp = 86;
-    int _hysteresis = 2;
+    int _hysteresis = EngineProfile.HysteresisDefault;
     int _rewriteInterval = 100;
-    int _tempPoll = 250;
-    int _rpmPoll = 1000;
-    int _slewLimit;
-    int _smoothing;
+    int _tempPoll = EngineProfile.TempPollDefault;
+    int _rpmPoll = EngineProfile.RpmPollDefault;
+    int _slewLimit = EngineProfile.SlewLimitDefault;
+    int _smoothing = EngineProfile.SmoothingDefault;
     bool _fanStopEnabled;
     int _fanStopTempC = 55;
-    int _fanStopHystC = 3;
+    int _fanStopHystC = EngineProfile.FanStopHystDefault;
     int _fanStopStartDuty = 30;
     int _onGuardIndex;
     int _onClientExitIndex;
@@ -97,7 +97,15 @@ public sealed class ProfileDraft : ObservableObject
     public int ManualDutyPercent
     {
         get => DutyPercent.ToPercent(_manualDuty, _modelMaxDuty);
-        set => ManualDuty = DutyPercent.ToDuty(value, _modelMaxDuty);
+        set
+        {
+            if (value == DutyPercent.ToPercent(_manualDuty, _modelMaxDuty))
+            {
+                return;
+            }
+
+            ManualDuty = DutyPercent.ToDuty(value, _modelMaxDuty);
+        }
     }
 
     public string ManualDutyValue => DutyPercent.ToPercent(_manualDuty, _modelMaxDuty) + " %";
@@ -119,7 +127,15 @@ public sealed class ProfileDraft : ObservableObject
     public int GuardDutyPercent
     {
         get => DutyPercent.ToPercent(_guardDuty, _modelMaxDuty);
-        set => GuardDuty = DutyPercent.ToDuty(value, _modelMaxDuty);
+        set
+        {
+            if (value == DutyPercent.ToPercent(_guardDuty, _modelMaxDuty))
+            {
+                return;
+            }
+
+            GuardDuty = DutyPercent.ToDuty(value, _modelMaxDuty);
+        }
     }
 
     public string GuardDutyValue => DutyPercent.ToPercent(_guardDuty, _modelMaxDuty) + " %";
@@ -141,7 +157,15 @@ public sealed class ProfileDraft : ObservableObject
     public int MinDutyPercent
     {
         get => DutyPercent.ToPercent(_minDuty, _modelMaxDuty);
-        set => MinDuty = DutyPercent.ToDuty(value, _modelMaxDuty);
+        set
+        {
+            if (value == DutyPercent.ToPercent(_minDuty, _modelMaxDuty))
+            {
+                return;
+            }
+
+            MinDuty = DutyPercent.ToDuty(value, _modelMaxDuty);
+        }
     }
 
     public int MaxDuty
@@ -183,7 +207,15 @@ public sealed class ProfileDraft : ObservableObject
     public int MaxDutyPercent
     {
         get => DutyPercent.ToPercent(_maxDuty, _modelMaxDuty);
-        set => MaxDuty = DutyPercent.ToDuty(value, _modelMaxDuty);
+        set
+        {
+            if (value == DutyPercent.ToPercent(_maxDuty, _modelMaxDuty))
+            {
+                return;
+            }
+
+            MaxDuty = DutyPercent.ToDuty(value, _modelMaxDuty);
+        }
     }
 
     public int ModelMaxDuty
@@ -324,7 +356,7 @@ public sealed class ProfileDraft : ObservableObject
     public int FanStopHystC
     {
         get => _fanStopHystC;
-        set => SetProperty(ref _fanStopHystC, Math.Clamp(value, 2, 5));
+        set => SetProperty(ref _fanStopHystC, Math.Clamp(value, EngineProfile.FanStopHystMin, EngineProfile.FanStopHystMax));
     }
 
     public int FanStopStartDuty
@@ -342,7 +374,15 @@ public sealed class ProfileDraft : ObservableObject
     public int FanStopStartDutyPercent
     {
         get => DutyPercent.ToPercent(_fanStopStartDuty, _modelMaxDuty);
-        set => FanStopStartDuty = DutyPercent.ToDuty(value, _modelMaxDuty);
+        set
+        {
+            if (value == DutyPercent.ToPercent(_fanStopStartDuty, _modelMaxDuty))
+            {
+                return;
+            }
+
+            FanStopStartDuty = DutyPercent.ToDuty(value, _modelMaxDuty);
+        }
     }
 
     public int OnGuardIndex
@@ -425,7 +465,7 @@ public sealed class ProfileDraft : ObservableObject
         Hysteresis = profile.HysteresisC;
         FanStopEnabled = profile.FanStop?.Enabled == true;
         FanStopTempC = profile.FanStop?.TempC ?? 55;
-        FanStopHystC = profile.FanStop?.HystC ?? 3;
+        FanStopHystC = profile.FanStop?.HystC ?? EngineProfile.FanStopHystDefault;
         FanStopStartDuty = profile.FanStop?.StartDuty ?? 30;
         RewriteInterval = profile.RewriteIntervalMs;
         TempPoll = profile.TempPollMs;
@@ -489,7 +529,7 @@ public sealed class ProfileDraft : ObservableObject
             {
                 Enabled = _fanStopEnabled,
                 TempC = Math.Clamp(_fanStopTempC, 30, 70),
-                HystC = Math.Clamp(_fanStopHystC, 2, 5),
+                HystC = Math.Clamp(_fanStopHystC, EngineProfile.FanStopHystMin, EngineProfile.FanStopHystMax),
                 StartDuty = Math.Clamp(_fanStopStartDuty, 20, 60),
             },
         };

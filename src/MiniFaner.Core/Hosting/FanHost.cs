@@ -21,6 +21,10 @@ public sealed class FanHost : IDisposable
     readonly ILogSink _log;
     readonly object _sync = new();
     readonly Stopwatch _clock = new();
+    readonly ManualResetEventSlim _watchdogStop = new(false);
+    readonly AutoResetEvent _watchdogSignal = new(false);
+    readonly WaitHandle[] _watchdogHandles;
+    readonly ModelVerificationCache _verification = ModelVerificationCache.Load(AppPaths.ModelVerifyFile);
 
     AppConfig _config = AppConfig.CreateDefault();
     ProfileStore? _profiles;
@@ -30,7 +34,7 @@ public sealed class FanHost : IDisposable
     EcController? _ec;
     FanEngine? _engine;
     IpcServer? _server;
-    Timer? _watchdog;
+    Thread? _watchdogThread;
     EngineProfile _activeProfile = new();
     string _modulePath = string.Empty;
     string _moduleError = string.Empty;
@@ -39,6 +43,7 @@ public sealed class FanHost : IDisposable
     long _watchdogIterations = -1;
     long _watchdogSeenTicks;
     int _watchdogFailures;
+    int _watchdogHandlesClosed;
     volatile bool _started;
     volatile bool _stopping;
     bool _disposed;
@@ -51,6 +56,7 @@ public sealed class FanHost : IDisposable
     public FanHost(ILogSink log)
     {
         _log = log;
+        _watchdogHandles = new WaitHandle[] { _watchdogStop.WaitHandle, _watchdogSignal };
     }
 
     public event Action? ShutdownRequested;
@@ -504,6 +510,7 @@ public sealed class FanHost : IDisposable
             _profiles = new ProfileStore(AppPaths.ProfilesDirectory);
             _profiles.Load(profileMaxDuty);
             _activeProfile = _profiles.GetOrEnsure(_config.ActiveProfile, profileMaxDuty);
+            SyncActiveProfileKey();
             foreach (string warning in _profiles.Warnings)
             {
                 _log.Info("профили: " + warning);
@@ -540,7 +547,12 @@ public sealed class FanHost : IDisposable
 
             _watchdogIterations = -1;
             _watchdogSeenTicks = Environment.TickCount64;
-            _watchdog = new Timer(OnWatchdog, null, 1000, 1000);
+            _watchdogThread = new Thread(WatchdogLoop)
+            {
+                IsBackground = true,
+                Name = "minifaner-watchdog",
+            };
+            _watchdogThread.Start();
             _started = true;
             _clock.Start();
             _log.Info("служба: запущена, модель " + (_model?.Id ?? "не определена") + ", профиль «" + _activeProfile.Name + "»");
@@ -693,7 +705,25 @@ public sealed class FanHost : IDisposable
 
     bool VerifyModel(MachineModel model, out string reason)
     {
-        return VerifyModel(_ec!, model, _log, _activeProfile.GuardTemp, Limits().HardReleaseTemp, out reason);
+        EcController? controller = _ec;
+        if (controller != null && _verification.IsVerified(model.Id, controller.ChipId, controller.Version))
+        {
+            reason = string.Empty;
+            _log.Info("модель: «" + model.Id + "» проверена ранее, проба скорости пропущена");
+            return true;
+        }
+
+        if (!VerifyModel(controller!, model, _log, _activeProfile.GuardTemp, Limits().HardReleaseTemp, out reason))
+        {
+            return false;
+        }
+
+        if (controller != null)
+        {
+            _verification.Remember(model.Id, controller.ChipId, controller.Version);
+        }
+
+        return true;
     }
 
     internal static bool VerifyModel(IFanHardware ec, MachineModel model, ILogSink log, int guardTemp, int hardReleaseTemp, out string reason)
@@ -850,6 +880,7 @@ public sealed class FanHost : IDisposable
 
         int modelMax = _model.EffectiveMaxDuty(EngineProfile.DutyMaxCeiling);
         _activeProfile = _profiles.GetOrEnsure(_config.ActiveProfile, modelMax);
+        SyncActiveProfileKey();
         FanEngine engine = new(_ec, _model, _log, Limits(), _activeProfile, _config.Sync);
         if (!engine.Start(out error))
         {
@@ -858,6 +889,7 @@ public sealed class FanHost : IDisposable
         }
 
         _engine = engine;
+        engine.Published += OnEnginePublished;
         engine.SetTelemetryDemand((_server?.ClientCount ?? 0) > 0);
         _watchdogIterations = engine.Iterations;
         if (FanModes.TryParse(_activeProfile.Mode, out FanMode parsed) && parsed != FanMode.Curve)
@@ -968,7 +1000,7 @@ public sealed class FanHost : IDisposable
 
         lock (_sync)
         {
-            EngineProfile? profile = _profiles?.Find(name);
+            EngineProfile? profile = _profiles?.Resolve(name);
             if (profile == null)
             {
                 return IpcResponse.Failure(request.Id, IpcErrorCodes.BadProfile, L.F("профиль не найден: {0}", "profile not found: {0}", name));
@@ -1149,8 +1181,14 @@ public sealed class FanHost : IDisposable
                 return IpcResponse.Failure(request.Id, IpcErrorCodes.NotReady, L.T("хранилище профилей не готово", "profile storage is not ready"));
             }
 
-            bool wasActive = ReferencesProfile(_config.ActiveProfile, name);
-            if (!_profiles.Delete(name, out string deleteError))
+            EngineProfile? target = _profiles.Resolve(name);
+            if (target == null)
+            {
+                return IpcResponse.Failure(request.Id, IpcErrorCodes.BadProfile, L.F("профиль не удалён: {0}", "profile was not deleted: {0}", L.T("профиль не найден", "profile not found")));
+            }
+
+            bool wasActive = ReferencesProfile(_config.ActiveProfile, target.Name);
+            if (!_profiles.Delete(target.Name, out string deleteError))
             {
                 return IpcResponse.Failure(request.Id, IpcErrorCodes.BadProfile, L.F("профиль не удалён: {0}", "profile was not deleted: {0}", deleteError));
             }
@@ -1169,7 +1207,7 @@ public sealed class FanHost : IDisposable
                 SaveConfig();
             }
 
-            return WithCalibration(IpcResponse.Success(request.Id, CurrentState, L.F("профиль «{0}» удалён", "profile {0} deleted", name)));
+            return WithCalibration(IpcResponse.Success(request.Id, CurrentState, L.F("профиль «{0}» удалён", "profile {0} deleted", target.Name)));
         }
     }
 
@@ -1273,8 +1311,21 @@ public sealed class FanHost : IDisposable
 
     internal static string StoredProfileKey(EngineProfile profile)
     {
-        string id = EngineProfile.BuiltinId(profile.Name);
-        return id.Length > 0 ? id : (profile.Name ?? string.Empty).Trim();
+        return ProfileStore.KeyOf(profile);
+    }
+
+    void SyncActiveProfileKey()
+    {
+        string canonical = ProfileStore.KeyOf(_activeProfile);
+        string stored = (_config.ActiveProfile ?? string.Empty).Trim();
+        if (string.Equals(stored, canonical, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _config.ActiveProfile = canonical;
+        SaveConfig();
+        _log.Info("профили: активный профиль «" + stored + "» разрешён в «" + _activeProfile.Name + "», сохранено «" + canonical + "»");
     }
 
     internal static bool ReferencesProfile(string? stored, string? name)
@@ -1287,7 +1338,13 @@ public sealed class FanHost : IDisposable
         }
 
         string storedId = EngineProfile.BuiltinId(storedText);
-        return storedId.Length > 0 && string.Equals(storedId, EngineProfile.BuiltinId(nameText), StringComparison.OrdinalIgnoreCase);
+        if (storedId.Length > 0 && string.Equals(storedId, EngineProfile.BuiltinId(nameText), StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        string storedSlug = ProfileStore.Slug(storedText);
+        return storedSlug.Length > 0 && string.Equals(storedSlug, ProfileStore.Slug(nameText), StringComparison.OrdinalIgnoreCase);
     }
 
     void SaveConfig()
@@ -1508,7 +1565,92 @@ public sealed class FanHost : IDisposable
         }
     }
 
-    void OnWatchdog(object? state)
+    void OnEnginePublished()
+    {
+        if (Volatile.Read(ref _watchdogHandlesClosed) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            _watchdogSignal.Set();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    void WatchdogLoop()
+    {
+        while (true)
+        {
+            int index;
+            try
+            {
+                if (Volatile.Read(ref _watchdogHandlesClosed) != 0 || _watchdogStop.IsSet)
+                {
+                    return;
+                }
+
+                index = WaitHandle.WaitAny(_watchdogHandles, WatchdogWaitMs());
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+
+            if (index == 0)
+            {
+                return;
+            }
+
+            WatchdogTick();
+        }
+    }
+
+    void CloseWatchdogHandles()
+    {
+        if (Interlocked.Exchange(ref _watchdogHandlesClosed, 1) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            _watchdogStop.Dispose();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+
+        try
+        {
+            _watchdogSignal.Dispose();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    int WatchdogWaitMs()
+    {
+        long remaining = WatchdogGraceMs() - (Environment.TickCount64 - _watchdogSeenTicks);
+        if (remaining < 100)
+        {
+            return 100;
+        }
+
+        return remaining > int.MaxValue ? int.MaxValue : (int)remaining;
+    }
+
+    long WatchdogGraceMs()
+    {
+        int interval = Math.Max(100, _activeProfile.RewriteIntervalMs);
+        return Math.Max(5000, interval * 3 + 1500L);
+    }
+
+    void WatchdogTick()
     {
         if (!_started || _stopping || _disposed)
         {
@@ -1531,8 +1673,7 @@ public sealed class FanHost : IDisposable
             return;
         }
 
-        int interval = Math.Max(100, _activeProfile.RewriteIntervalMs);
-        long grace = Math.Max(5000, interval * 3 + 1500L);
+        long grace = WatchdogGraceMs();
         if (now - _watchdogSeenTicks < grace)
         {
             return;
@@ -1637,6 +1778,7 @@ public sealed class FanHost : IDisposable
         _log.Error("сторож: переинициализация PawnIO");
         if (_engine != null)
         {
+            _engine.Published -= OnEnginePublished;
             _engine.Stop();
             _engine.Dispose();
             _engine = null;
@@ -1701,9 +1843,21 @@ public sealed class FanHost : IDisposable
             _started = false;
         }
 
-        Timer? watchdog = _watchdog;
-        _watchdog = null;
-        watchdog?.Dispose();
+        Thread? watchdogThread = _watchdogThread;
+        _watchdogThread = null;
+        try
+        {
+            _watchdogStop.Set();
+            _watchdogSignal.Set();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+
+        if (watchdogThread != null && watchdogThread != Thread.CurrentThread)
+        {
+            watchdogThread.Join(2000);
+        }
 
         CancellationTokenSource? cts;
         Thread? calibrationThread;
@@ -1766,6 +1920,7 @@ public sealed class FanHost : IDisposable
             {
                 FanEngine engine = _engine;
                 _engine = null;
+                engine.Published -= OnEnginePublished;
                 engine.Stop();
                 engineStopped = !engine.IsRunning;
                 if (engineStopped)
@@ -1785,6 +1940,8 @@ public sealed class FanHost : IDisposable
                 _ec = null;
             }
         }
+
+        CloseWatchdogHandles();
 
         _log.Info(engineStopped
             ? "служба: остановлена, вентилятор отпущен прошивке"

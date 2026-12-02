@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using MiniFaner.Core.Hardware;
+using MiniFaner.Core.Localization;
 using MiniFaner.Core.Setup;
 
 namespace MiniFaner.Service;
@@ -26,10 +27,15 @@ internal static class StopSyncMode
 
     internal static int Run(string[] args)
     {
+        if (!Environment.UserInteractive)
+        {
+            Console.WriteLine(L.T("stop-sync: нужен интерактивный сеанс, в службе режим не запускается", "stop-sync: an interactive session is required, the mode does not run inside the service"));
+            return 1;
+        }
+
         int seconds = DefaultSeconds;
         int pollMs = DefaultPollMs;
         string modelId = string.Empty;
-        bool hold = false;
         for (int index = 0; index < args.Length; index++)
         {
             string token = args[index].Trim();
@@ -40,7 +46,7 @@ internal static class StopSyncMode
 
             if (token.Equals("--hold", StringComparison.OrdinalIgnoreCase))
             {
-                hold = true;
+                Console.WriteLine(L.T("stop-sync: ключ --hold больше не поддерживается, шина EC берётся на каждую транзакцию", "stop-sync: --hold is no longer supported, the EC bus is taken per transaction"));
                 continue;
             }
 
@@ -138,12 +144,6 @@ internal static class StopSyncMode
                 return 3;
             }
 
-            if (hold && !controller.HoldBus(2000))
-            {
-                Console.WriteLine("hold_fail err=" + controller.Transport.LastError + " state=" + controller.Transport.MutexState);
-                return 3;
-            }
-
             MachineModel? model = ResolveModel(controller, modelId);
             if (model == null)
             {
@@ -152,17 +152,12 @@ internal static class StopSyncMode
             }
 
             Console.WriteLine("stop-sync: model=" + model.Id + " chip=0x" + controller.ChipId.ToString("X4") + " duty=0x" + model.DutyReg.ToString("X4") + " temp=0x" + model.TempReg.ToString("X4") + " rpm=" + (model.HasTachometer ? "0x" + model.Rpm.HiAddr.ToString("X4") + "/0x" + model.Rpm.LoAddr.ToString("X4") : "none") + " module=" + modulePath);
-            Console.WriteLine("stop-sync: seconds=" + seconds + " poll=" + pollMs + " aux=" + AuxIntervalMs + " guard=" + GuardTemp + "->" + GuardDuty + " hold=" + (hold ? "on" : "off"));
+            Console.WriteLine("stop-sync: seconds=" + seconds + " poll=" + pollMs + " aux=" + AuxIntervalMs + " guard=" + GuardTemp + "->" + GuardDuty);
             RunLoop(controller, model, seconds, pollMs);
             return 0;
         }
         finally
         {
-            if (hold)
-            {
-                controller.ReleaseHold();
-            }
-
             controller.Dispose();
         }
     }
@@ -287,7 +282,7 @@ internal static class StopSyncMode
     static int Usage(string error)
     {
         Console.WriteLine("stop-sync: " + error);
-        Console.WriteLine("usage: MiniFanerSvc.exe --stop-sync [seconds] [--poll 25] [--model am02|m5plus] [--hold]");
+        Console.WriteLine("usage: MiniFanerSvc.exe --stop-sync [seconds] [--poll 25] [--model am02|m5plus]");
         return 2;
     }
 }

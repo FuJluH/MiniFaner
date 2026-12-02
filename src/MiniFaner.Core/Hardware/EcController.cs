@@ -3,18 +3,18 @@ using MiniFaner.Core.Transport;
 
 namespace MiniFaner.Core.Hardware;
 
-public sealed class EcController : IFanHardware, IBusContention, IBusHoldable, IPairedRegisters, IDisposable
+public sealed class EcController : IFanHardware, IBusContention, IPairedRegisters, IDisposable
 {
     public const int ConfigPort = 0x4E;
     public const int DataPort = 0x4F;
     public const int ChipHigh = 0x55;
     public const int ChipLow = 0x70;
+    public const int TransactionTimeoutMs = 1000;
 
     readonly object _gate = new();
     readonly PawnIoTransport _transport = new();
     bool _inConfig;
     bool _busAcquired;
-    bool _busHold;
     int _consecutiveErrors;
     public bool LastReadBusTimeout { get; private set; }
     public bool LastWriteBusTimeout { get; private set; }
@@ -114,7 +114,6 @@ public sealed class EcController : IFanHardware, IBusContention, IBusHoldable, I
     {
         lock (_gate)
         {
-            DropHold();
             if (!_inConfig)
             {
                 return true;
@@ -178,7 +177,7 @@ public sealed class EcController : IFanHardware, IBusContention, IBusHoldable, I
                 return -1;
             }
 
-            if (!AcquireBus(250))
+            if (!AcquireBus(TransactionTimeoutMs))
             {
                 _consecutiveErrors++;
                 LastReadBusTimeout = _transport.LastLockTimedOut;
@@ -222,7 +221,7 @@ public sealed class EcController : IFanHardware, IBusContention, IBusHoldable, I
                 return false;
             }
 
-            if (!AcquireBus(250))
+            if (!AcquireBus(TransactionTimeoutMs))
             {
                 _consecutiveErrors++;
                 LastWriteBusTimeout = _transport.LastLockTimedOut;
@@ -260,7 +259,7 @@ public sealed class EcController : IFanHardware, IBusContention, IBusHoldable, I
                 return false;
             }
 
-            if (!AcquireBus(250))
+            if (!AcquireBus(TransactionTimeoutMs))
             {
                 _consecutiveErrors++;
                 LastWriteBusTimeout = _transport.LastLockTimedOut;
@@ -289,66 +288,14 @@ public sealed class EcController : IFanHardware, IBusContention, IBusHoldable, I
         }
     }
 
-    public bool HoldBus(int timeoutMs)
-    {
-        lock (_gate)
-        {
-            if (_busHold)
-            {
-                return true;
-            }
-
-            _busHold = _transport.LockBus(timeoutMs);
-            _busAcquired = _busHold;
-            return _busHold;
-        }
-    }
-
-    public bool HoldIsOurs => _busHold;
-    public long BusReleaseFailures => _transport.BusReleaseFailures;
-    public bool BusReleasePending => _transport.BusReleasePending;
-
     public ILogSink? Log
     {
         get => _transport.Log;
         set => _transport.Log = value;
     }
 
-    public void PumpBusRelease()
-    {
-        lock (_gate)
-        {
-            _transport.PumpRelease();
-        }
-    }
-
-    public void ReleaseHold()
-    {
-        lock (_gate)
-        {
-            DropHold();
-        }
-    }
-
-    void DropHold()
-    {
-        if (!_busHold)
-        {
-            return;
-        }
-
-        _busHold = false;
-        _busAcquired = false;
-        _transport.UnlockBus();
-    }
-
     bool AcquireBus(int timeoutMs)
     {
-        if (_busHold)
-        {
-            return true;
-        }
-
         if (_busAcquired)
         {
             return true;
@@ -360,11 +307,6 @@ public sealed class EcController : IFanHardware, IBusContention, IBusHoldable, I
 
     void ReleaseBus()
     {
-        if (_busHold)
-        {
-            return;
-        }
-
         if (!_busAcquired)
         {
             return;
@@ -396,23 +338,7 @@ public sealed class EcController : IFanHardware, IBusContention, IBusHoldable, I
     {
         try
         {
-            ReleaseHold();
-        }
-        catch
-        {
-        }
-
-        try
-        {
             ExitConfig();
-        }
-        catch
-        {
-        }
-
-        try
-        {
-            ReleaseHold();
         }
         catch
         {

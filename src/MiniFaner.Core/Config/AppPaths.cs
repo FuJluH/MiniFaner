@@ -50,6 +50,8 @@ public static class AppPaths
 
     public static string DiagnosticsDirectory => Path.Combine(DataRoot, "diagnostics");
 
+    public static string ModelVerifyFile => Path.Combine(DataRoot, "model-verify.json");
+
     public static string ApplicationDirectory => AppContext.BaseDirectory;
 
     public static string SharedDataRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), ProductName);

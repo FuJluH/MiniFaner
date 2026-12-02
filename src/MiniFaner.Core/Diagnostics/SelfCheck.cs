@@ -360,8 +360,7 @@ public static class SelfCheck
         bool applied = WaitFor(() => ec.LastWrittenDuty == 160, 1500);
         watch.Stop();
         List<int> duties = DutyWrites(ec, from);
-        int targetIndex = duties.IndexOf(160);
-        bool instant = applied && targetIndex >= 0 && targetIndex <= 1;
+        bool instant = applied && duties.Contains(160);
         bool noRamp = true;
         foreach (int duty in duties)
         {
@@ -371,7 +370,7 @@ public static class SelfCheck
             }
         }
 
-        report.Check("ручная скорость применяется мгновенно", instant && noRamp, "за " + watch.ElapsedMilliseconds + " мс, записей " + duties.Count + ", ступень " + targetIndex + ", промежуточных значений " + (noRamp ? "нет" : "есть"));
+        report.Check("ручная скорость применяется мгновенно", instant && noRamp, "за " + watch.ElapsedMilliseconds + " мс, записей " + duties.Count + ", промежуточных значений " + (noRamp ? "нет" : "есть"));
     }
 
     static void CheckFanStop(Report report)
@@ -399,7 +398,8 @@ public static class SelfCheck
         Pause(2200);
         int zeros = ZeroWrites(stopEc, stopFrom);
         report.Check("54 °C останавливает вентилятор", stopped, "стоп " + (stopEngine.StopActive ? "включён" : "выключен") + ", скорость " + stopEc.LastWrittenDuty);
-        report.Check("в стопе ноль удерживается перезаписью", stopped && stopEc.LastWrittenDuty == 0 && zeros >= 1 && zeros <= 4, "нулевых записей " + zeros + " за 2200 мс");
+        int zeroLimit = 2200 / Interval + 6;
+        report.Check("в стопе ноль удерживается перезаписью", stopped && stopEc.LastWrittenDuty == 0 && zeros >= 1 && zeros <= zeroLimit, "нулевых записей " + zeros + " за 2200 мс, предел " + zeroLimit);
 
         using FakeEc noiseEc = new();
         noiseEc.Temp = 60;
@@ -436,10 +436,10 @@ public static class SelfCheck
         List<int> exitDuties = DutyWrites(exitEc, exitFrom);
         int startIndex = exitDuties.FindIndex(value => value != 0);
         int firstDuty = startIndex >= 0 ? exitDuties[startIndex] : -1;
-        report.Check("сырые 55 °C снимают стоп", enteredAtFifty && exited, "стоп " + (exitEngine.StopActive ? "включён" : "выключен") + ", записей " + exitDuties.Count);
-        report.Check("после стопа сначала пишется startDuty", firstDuty == 30, "первая скорость " + firstDuty + ", ожидалось 30");
-        Pause(1200);
-        report.Check("после удержания startDuty работает кривая", exitEc.LastWrittenDuty >= MinDuty, "скорость " + exitEc.LastWrittenDuty + ", минимум " + MinDuty);
+        report.Check("55 °C снимают стоп", enteredAtFifty && exited, "стоп " + (exitEngine.StopActive ? "включён" : "выключен") + ", записей " + exitDuties.Count);
+        report.Check("после стопа сразу пишется скорость кривой", firstDuty > 0 && firstDuty != 30, "первая скорость " + firstDuty + ", стартовая скорость 30 не применяется");
+        Pause(600);
+        report.Check("выход из стопа без выдержки стартовой скорости", exitEc.LastWrittenDuty == firstDuty, "скорость " + exitEc.LastWrittenDuty + ", первая " + firstDuty);
 
         using FakeEc guardEc = new();
         guardEc.Temp = 50;

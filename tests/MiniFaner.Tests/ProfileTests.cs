@@ -255,7 +255,7 @@ public sealed class ProfileTests
         Assert.Equal(500, quiet.TempPollMs);
         Assert.True(quiet.FanStop.Enabled);
         Assert.Equal(65, quiet.FanStop.TempC);
-        Assert.Equal(3, quiet.FanStop.HystC);
+        Assert.Equal(8, quiet.FanStop.HystC);
         Assert.Equal(30, quiet.FanStop.StartDuty);
 
         EngineProfile balanced = EngineProfile.CreateBuiltin("balanced", 180);

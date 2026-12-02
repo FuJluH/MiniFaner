@@ -10,6 +10,7 @@ public sealed class EngineProfile
     public const int TempPollMin = 100;
     public const int TempPollMax = 5000;
     public const int TempPollDefault = 500;
+    public const int TempPollStep = 50;
     public const int RpmPollMin = 250;
     public const int RpmPollMax = 10000;
     public const int DutyMinFloor = 18;
@@ -19,14 +20,20 @@ public sealed class EngineProfile
     public const int GuardTempMin = 70;
     public const int GuardTempMax = 95;
     public const int HysteresisMax = 10;
+    public const int HysteresisDefault = 3;
     public const int SmoothingMax = 10;
+    public const int SmoothingDefault = 6;
+    public const int SlewLimitDefault = 20;
+    public const int SlewLimitStep = 5;
+    public const int RpmPollDefault = 1000;
+    public const int RpmPollStep = 250;
     public const int CurveMaxPoints = 16;
     public const int FanStopTempMin = 30;
     public const int FanStopTempMax = 70;
     public const int FanStopTempDefault = 55;
     public const int FanStopHystMin = 2;
-    public const int FanStopHystMax = 5;
-    public const int FanStopHystDefault = 3;
+    public const int FanStopHystMax = HysteresisMax;
+    public const int FanStopHystDefault = 8;
     public const int FanStopDutyMin = 20;
     public const int FanStopDutyMax = 60;
     public const int FanStopDutyDefault = 30;
@@ -40,12 +47,12 @@ public sealed class EngineProfile
     public int ManualDuty { get; set; } = 120;
     public int RewriteIntervalMs { get; set; } = 100;
     public int TempPollMs { get; set; } = TempPollDefault;
-    public int RpmPollMs { get; set; } = 1000;
+    public int RpmPollMs { get; set; } = RpmPollDefault;
     public int GuardTemp { get; set; } = 86;
     public int GuardDuty { get; set; } = 180;
-    public int HysteresisC { get; set; } = 3;
-    public int SlewLimitPerSec { get; set; } = 20;
-    public int TempSmoothingSamples { get; set; } = 6;
+    public int HysteresisC { get; set; } = HysteresisDefault;
+    public int SlewLimitPerSec { get; set; } = SlewLimitDefault;
+    public int TempSmoothingSamples { get; set; } = SmoothingDefault;
     public string OnGuard { get; set; } = "auto";
     public string OnClientExit { get; set; } = "continue";
     public string ThreadPriority { get; set; } = "normal";
@@ -234,12 +241,12 @@ public sealed class EngineProfile
 
         ManualDuty = manual;
         RewriteIntervalMs = ClampInt(RewriteIntervalMs, RewriteIntervalMin, RewriteIntervalMax, 100, "rewriteIntervalMs", warnings);
-        TempPollMs = ClampInt(TempPollMs, TempPollMin, TempPollMax, TempPollDefault, "tempPollMs", warnings);
-        RpmPollMs = ClampInt(RpmPollMs, RpmPollMin, RpmPollMax, 1000, "rpmPollMs", warnings);
+        TempPollMs = Quantize(ClampInt(TempPollMs, TempPollMin, TempPollMax, TempPollDefault, "tempPollMs", warnings), TempPollMin, TempPollStep, "tempPollMs", warnings);
+        RpmPollMs = Quantize(ClampInt(RpmPollMs, RpmPollMin, RpmPollMax, RpmPollDefault, "rpmPollMs", warnings), RpmPollMin, RpmPollStep, "rpmPollMs", warnings);
         GuardTemp = ClampInt(GuardTemp, GuardTempMin, GuardTempMax, 86, "guardTemp", warnings);
-        HysteresisC = ClampInt(HysteresisC, 0, HysteresisMax, 3, "hysteresisC", warnings);
-        SlewLimitPerSec = ClampInt(SlewLimitPerSec, 0, 255, 20, "slewLimitPerSec", warnings);
-        TempSmoothingSamples = ClampInt(TempSmoothingSamples, 0, SmoothingMax, 6, "tempSmoothingSamples", warnings);
+        HysteresisC = ClampInt(HysteresisC, 0, HysteresisMax, HysteresisDefault, "hysteresisC", warnings);
+        SlewLimitPerSec = Quantize(ClampInt(SlewLimitPerSec, 0, 255, SlewLimitDefault, "slewLimitPerSec", warnings), 0, SlewLimitStep, "slewLimitPerSec", warnings);
+        TempSmoothingSamples = ClampInt(TempSmoothingSamples, 0, SmoothingMax, SmoothingDefault, "tempSmoothingSamples", warnings);
 
         string guard = (OnGuard ?? string.Empty).Trim().ToLowerInvariant();
         if (guard != "auto" && guard != "fixed")
@@ -319,6 +326,22 @@ public sealed class EngineProfile
         }
 
         return value;
+    }
+
+    static int Quantize(int value, int anchor, int step, string name, List<string> warnings)
+    {
+        if (step <= 1)
+        {
+            return value;
+        }
+
+        int snapped = (int)Math.Round((value - anchor) / (double)step) * step + anchor;
+        if (snapped != value)
+        {
+            warnings.Add(L.F("{0}={1} приведено к шагу {2}: {3}", "{0}={1} snapped to the step {2}: {3}", name, value, step, snapped));
+        }
+
+        return snapped;
     }
 
     public static int PercentOfDuty(int duty)

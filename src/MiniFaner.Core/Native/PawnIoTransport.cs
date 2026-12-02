@@ -20,8 +20,6 @@ public sealed class PawnIoTransport : IDisposable
     SafeFileHandle? _device;
     IntPtr _mutex;
     bool _busOwned;
-    bool _busReleasePending;
-    int _busOwnerThread;
     ulong _result0;
 
     public int LastError { get; private set; }
@@ -31,9 +29,6 @@ public sealed class PawnIoTransport : IDisposable
     public string MutexState { get; private set; } = "none";
     public bool LastLockTimedOut { get; private set; }
     public ILogSink? Log { get; set; }
-    public bool BusReleasePending => _busReleasePending;
-    public long BusReleaseFailures { get; private set; }
-    public long BusReleaseDeferred { get; private set; }
     public long IoctlCount { get; private set; }
     public long ExecuteCount { get; private set; }
 
@@ -45,6 +40,7 @@ public sealed class PawnIoTransport : IDisposable
             SafeFileHandle handle = NativeMethods.CreateFileW(DevicePath, NativeMethods.GenericRead | NativeMethods.GenericWrite, NativeMethods.FileShareRead | NativeMethods.FileShareWrite, IntPtr.Zero, NativeMethods.OpenExisting, 0, IntPtr.Zero);
             if (handle is { IsInvalid: false })
             {
+                CloseDevice();
                 _device = handle;
                 break;
             }
@@ -132,6 +128,7 @@ public sealed class PawnIoTransport : IDisposable
 
     void AcquireBusMutex()
     {
+        ReleaseBusMutex();
         uint access = NativeMethods.Synchronize | NativeMethods.MutexModify;
         _mutex = NativeMethods.OpenMutexW(access, false, BusMutexName);
         if (_mutex == IntPtr.Zero)
@@ -147,6 +144,17 @@ public sealed class PawnIoTransport : IDisposable
         }
 
         MutexState = "opened";
+    }
+
+    void ReleaseBusMutex()
+    {
+        IntPtr previous = _mutex;
+        _mutex = IntPtr.Zero;
+        _busOwned = false;
+        if (previous != IntPtr.Zero)
+        {
+            NativeMethods.CloseHandle(previous);
+        }
     }
 
     static bool IsValidBufferSize(int bytes)
@@ -174,9 +182,7 @@ public sealed class PawnIoTransport : IDisposable
             return false;
         }
 
-        _busOwnerThread = Environment.CurrentManagedThreadId;
         _busOwned = true;
-        _busReleasePending = false;
         return true;
     }
 
@@ -187,29 +193,11 @@ public sealed class PawnIoTransport : IDisposable
             return;
         }
 
-        if (_busOwnerThread != Environment.CurrentManagedThreadId)
-        {
-            _busReleasePending = true;
-            BusReleaseDeferred++;
-            return;
-        }
-
-        ReleaseOwnedMutex();
-    }
-
-    public void PumpRelease()
-    {
-        if (!_busReleasePending || !_busOwned || _busOwnerThread != Environment.CurrentManagedThreadId)
-        {
-            return;
-        }
-
         ReleaseOwnedMutex();
     }
 
     void ReleaseOwnedMutex()
     {
-        _busReleasePending = false;
         _busOwned = false;
         if (NativeMethods.ReleaseMutex(_mutex))
         {
@@ -219,7 +207,6 @@ public sealed class PawnIoTransport : IDisposable
         int code = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
         LastError = code;
         LastErrorText = "ReleaseMutex " + code;
-        BusReleaseFailures++;
         ReportError(L.F("шина EC: ReleaseMutex не удался, код {0}", "EC bus: ReleaseMutex failed, code {0}", code));
     }
 
@@ -317,13 +304,7 @@ public sealed class PawnIoTransport : IDisposable
 
     public void Dispose()
     {
-        PumpRelease();
-        if (_mutex != IntPtr.Zero)
-        {
-            NativeMethods.CloseHandle(_mutex);
-            _mutex = IntPtr.Zero;
-        }
-
+        ReleaseBusMutex();
         CloseDevice();
     }
 }

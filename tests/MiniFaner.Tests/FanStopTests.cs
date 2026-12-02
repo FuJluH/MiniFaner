@@ -114,7 +114,7 @@ public sealed class FanStopTests
     }
 
     [Fact]
-    public void StopExitHoldsStartDutyThenCurve()
+    public void StopExitWritesTheTargetWithoutTheStartDutyHold()
     {
         FakeFanHardware hardware = new();
         hardware.DutyMetric = _ => 0;
@@ -128,18 +128,71 @@ public sealed class FanStopTests
             int from = hardware.Writes.Count;
             hardware.Temp = 55;
             Assert.True(WaitUntil(() => !engine.StopActive && hardware.LastDuty != 0));
-            List<int> duties = DutyWrites(hardware, from);
-            Assert.NotEmpty(duties);
-            int startIndex = duties.FindIndex(value => value != 0);
-            Assert.True(startIndex >= 0, "после выхода из стопа нет ненулевых записей");
-            Assert.Equal(30, duties[startIndex]);
             Assert.True(engine.StopExitLimit >= 1);
+            int nonZero = 0;
+            foreach (int value in DutyWrites(hardware, from))
+            {
+                if (value == 0)
+                {
+                    continue;
+                }
 
+                nonZero++;
+                Assert.NotEqual(30, value);
+                Assert.Equal(hardware.LastDuty, value);
+            }
+
+            Assert.True(nonZero >= 1, "после выхода из стопа нет ненулевых записей");
+        }
+        finally
+        {
+            engine.Dispose();
+        }
+    }
+
+    [Fact]
+    public void StopExitUsesTheSmoothedTemperatureOverThePollWindow()
+    {
+        FakeFanHardware hardware = new();
+        hardware.DutyMetric = _ => 0;
+        hardware.Temp = 50;
+        EngineProfile profile = Profile();
+        profile.TempPollMs = 250;
+        profile.TempSmoothingSamples = 6;
+        FanEngine engine = new(hardware, Am02(), NullLog.Instance, EngineLimits.Default, profile);
+        try
+        {
+            Assert.True(engine.Start(out string error), error);
+            Assert.True(WaitUntil(() => engine.StopActive && hardware.LastDuty == 0));
+            Thread.Sleep(2000);
+            Assert.True(engine.StopActive);
+
+            hardware.Temp = 60;
             Thread.Sleep(400);
-            Assert.Equal(30, hardware.LastDuty);
+            Assert.True(engine.StopActive, "стоп снят по одному горячему отсчёту");
+            Assert.True(WaitUntil(() => !engine.StopActive && hardware.LastDuty != 0, 8000));
+        }
+        finally
+        {
+            engine.Dispose();
+        }
+    }
 
-            Assert.True(WaitUntil(() => hardware.LastDuty != 30, 4000));
-            Assert.True(hardware.LastDuty >= 18);
+    [Fact]
+    public void ShutdownDuringStopWritesZerosAndTheLevelPair()
+    {
+        using FakeEc ec = new() { DutyRegister = FakeEc.DutyAddress };
+        ec.Temp = 50;
+        MachineModel model = ModelCatalog.CreateM5Plus();
+        FanEngine engine = new(ec, model, NullLog.Instance, EngineLimits.Default, Profile());
+        try
+        {
+            Assert.True(engine.Start(out string error), error);
+            Assert.True(WaitUntil(() => engine.StopActive && ec.LastWrittenDuty == 0));
+            engine.Stop();
+            Assert.Equal(0, ec.LastWrittenDuty);
+            Assert.Equal(0, ec.Read(model.DutyReg));
+            Assert.Equal(model.LevelValue, ec.Read(model.LevelReg));
         }
         finally
         {
@@ -196,7 +249,7 @@ public sealed class FanStopTests
             EngineProfile missing = JsonSerializer.Deserialize<EngineProfile>("{\"name\":\"Без стопа\"}", ConfigStore.JsonOptions)!;
             Assert.False(missing.FanStop.Enabled);
             Assert.Equal(55, missing.FanStop.TempC);
-            Assert.Equal(3, missing.FanStop.HystC);
+            Assert.Equal(8, missing.FanStop.HystC);
             Assert.Equal(30, missing.FanStop.StartDuty);
         }
         finally
@@ -322,7 +375,9 @@ public sealed class FanStopTests
         ec.Temp = 50;
         MachineModel model = ModelCatalog.CreateM5Plus();
         Assert.Equal(FakeEc.DutyAddress, model.DutyReg);
-        FanEngine engine = new(ec, model, NullLog.Instance, EngineLimits.Default, Profile());
+        EngineProfile profile = Profile();
+        profile.RewriteIntervalMs = 1000;
+        FanEngine engine = new(ec, model, NullLog.Instance, EngineLimits.Default, profile);
         try
         {
             Assert.True(engine.Start(out string error), error);

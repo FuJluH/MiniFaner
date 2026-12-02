@@ -11,10 +11,7 @@ namespace MiniFaner.Core.Engine;
 public sealed class FanEngine : IDisposable
 {
     const int TempFaultLimit = 3;
-    const int ReadbackIntervalMs = 1000;
     const int CycleCapacity = 600;
-    const int StopHoldMs = 1000;
-    const int SafetyPollMs = 25;
     const int StopWriteFailLimit = 3;
     const int StopBlockReleaseTemp = 80;
     const int TempPollMinMs = 250;
@@ -24,15 +21,13 @@ public sealed class FanEngine : IDisposable
     const int ReadbackRecoveryGood = 5;
     const int ReadbackRecoveryQuietMs = 500;
     const int CorrectionWriteFailLimit = 3;
-    const int CorrectionRateWindowMs = 1000;
-    const int CorrectionRateLimit = 5;
     const int DutyQuantumTolerance = 2;
     const int CorrectionLogFirst = 20;
     const int CorrectionLogEvery = 100;
-    const int SlowRecoveryMs = 10000;
-    const int SlowRecoveryLimit = 10;
-    const int LevelVerifyMs = 1000;
+    const int LevelVerifyMs = 5000;
     const int CycleHeartbeatMs = 250;
+    const int PublishIntervalMs = 1000;
+    const int WriteGapSlackPercent = 10;
     const int ReclaimWindowMs = 2000;
     const int ReclaimMinGapMs = 250;
     const int ReclaimMinHoldMs = 200;
@@ -51,17 +46,13 @@ public sealed class FanEngine : IDisposable
     const int RpmTachSilentMs = 5000;
     const int RpmLossLogEvery = 10;
     const int WriteLogIntervalMs = 250;
-    const int RepeatWriteFallbackMs = 900;
     const int BlindRewriteMs = 900;
-    const int SafeWriteKeepaliveMs = 1000;
     const int RpmStartGraceMs = 4500;
     const int StopHoldLogIntervalMs = 10000;
     const int StopSpinDownMs = 10000;
-    const int StopRpmPollMs = 20;
     const int IdleWakeMs = 60000;
     const int SafeWriteRetryMs = 10000;
     const int BusBusyLogDelayMs = 1000;
-    const int StopBusHoldTimeoutMs = 2000;
     const int SummaryIntervalMs = 60000;
     const int VerdictUnknown = 0;
     const int VerdictLive = 1;
@@ -89,7 +80,6 @@ public sealed class FanEngine : IDisposable
     const int RunawayLogIntervalMs = 10000;
     const int HandOverCoolTempC = 45;
     const int RunawayRecoveryDuty = 180;
-    static readonly int[] ReadbackBackoffMs = { 25, 50, 100, 250 };
 
     long _rotorStallSinceMs = -1;
     long _recoveryUntilMs = -1;
@@ -139,6 +129,8 @@ public sealed class FanEngine : IDisposable
     int _cycleCount;
     int _cycleNext;
     long _lastGoodWriteMs = -1;
+    bool _correctionPending;
+    int _correctionPendingDuty;
     long _dutyMismatches;
     long _readbackChecks;
     int _writeFailures;
@@ -148,12 +140,12 @@ public sealed class FanEngine : IDisposable
     bool _released;
     string? _error;
     long _iterations;
+    long _publications;
     volatile bool _disposed;
     volatile bool _telemetryDemand = true;
     volatile bool _idleActive;
     bool _idleLogged;
     bool _stopActive;
-    long _stopExitAtMs = -1;
     bool _stopBlocked;
     int _lastNonZeroDuty;
     long _stopEntries;
@@ -167,8 +159,6 @@ public sealed class FanEngine : IDisposable
     int _lastStopLogTemp = int.MinValue;
     long _dutyCorrections;
     long _stopCorrections;
-    long _correctionRateStartMs = -1;
-    int _correctionRateCount;
     int _correctionWriteStreak;
     int _readbackErrors;
     int _readbackGoodStreak;
@@ -177,12 +167,6 @@ public sealed class FanEngine : IDisposable
     volatile bool _sensorUntrusted;
     bool _blindWarned;
     volatile bool _timerFallback;
-    bool _slowPoll;
-    int _slowPollMs;
-    bool _slowWarned;
-    long _slowWindowStartMs = -1;
-    int _slowWindowCount;
-    long _nextBlindWriteMs;
     int _dutyQuantumAsked = -1;
     int _dutyQuantumRealised = -1;
     bool _dutyQuantumLogged;
@@ -256,8 +240,6 @@ public sealed class FanEngine : IDisposable
     bool _busBusyLogged;
     long _lastSafeWriteMs = -1;
     int _stopLimitTemp = -1;
-    bool _stopBusHeld;
-    bool _stopBusHoldFailed;
     readonly long[] _stopJournalAt = new long[StopJournalCapacity];
     readonly int[] _stopJournalReg = new int[StopJournalCapacity];
     readonly int[] _stopJournalValue = new int[StopJournalCapacity];
@@ -380,11 +362,6 @@ public sealed class FanEngine : IDisposable
                 return "stopped";
             }
 
-            if (_slowPoll)
-            {
-                return "slow";
-            }
-
             return "poll";
         }
     }
@@ -444,7 +421,11 @@ public sealed class FanEngine : IDisposable
 
     public string? LastError => _error;
 
+    public event Action? Published;
+
     public long Iterations => Interlocked.Read(ref _iterations);
+
+    public long Publications => Interlocked.Read(ref _publications);
 
     public bool IsIdle => _idleActive;
 
@@ -560,8 +541,9 @@ public sealed class FanEngine : IDisposable
             return false;
         }
 
+        EngineProfile startup = Volatile.Read(ref _profile);
         _log.Info(_syncOptions.Enabled
-            ? L.F("движок: удержание скорости по обратному чтению 0x{0}, опрос {1} мс", "engine: speed hold by read-back of 0x{0}, poll {1} ms", _model.DutyReg.ToString("X4"), _syncOptions.EffectivePollMs)
+            ? L.F("движок: удержание скорости по обратному чтению 0x{0}, запись каждые {1} мс", "engine: speed hold by read-back of 0x{0}, writing every {1} ms", _model.DutyReg.ToString("X4"), WritePeriodMs(startup))
             : L.T("движок: удержание по обратному чтению выключено, запись по таймеру профиля", "engine: read-back hold disabled, writing on the profile timer"));
         _log.Info("движок: запущен, профиль «" + _profile.Name + "», модель " + _model.Id);
         return true;
@@ -581,26 +563,22 @@ public sealed class FanEngine : IDisposable
 
     void StopCore()
     {
-        EngineProfile stopping = Volatile.Read(ref _profile);
         if (_stopActive)
         {
             _stopActive = false;
             _stopWriteStreak = 0;
-            int safe = SafeStopDuty(stopping);
             bool shutdownOk;
             lock (_writeSync)
             {
-                shutdownOk = WriteLevelDuty(safe, "shutdown");
+                shutdownOk = WriteLevelDuty(0, "shutdown");
             }
 
-            JournalStopWrite(_model.DutyReg, safe, "shutdown", shutdownOk, _clock.ElapsedMilliseconds);
-            _lastWritten = safe;
-            _duty = safe;
-            _cycleWritten = safe;
-            _lastNonZeroDuty = safe;
+            JournalStopWrite(_model.DutyReg, 0, "shutdown", shutdownOk, _clock.ElapsedMilliseconds);
+            _lastWritten = 0;
+            _duty = 0;
+            _cycleWritten = 0;
             _stopBlocked = true;
-            _log.Info(L.F("стоп: при остановке движка записана безопасная скорость {0} ({1} %)", "stop: on engine stop the safe speed {0} ({1} %) was written", safe, EngineProfile.PercentOfDuty(safe)));
-            ReleaseStopBusHold();
+            _log.Info(L.T("стоп: при остановке движка записаны нули", "stop: on engine stop zeros were written"));
         }
 
         if (_cts.IsCancellationRequested)
@@ -657,12 +635,6 @@ public sealed class FanEngine : IDisposable
             _log.Info(L.F("стоп: профиль «{0}» применён, остановка сохранена, temp={1} °C, limit={2} °C", "stop: profile '{0}' applied, the stop is kept, temp={1} C, limit={2} C", profile.Name, _temp, _stopLimitTemp));
         }
 
-        if (!_stopActive)
-        {
-            ReleaseStopBusHold();
-        }
-
-        _stopExitAtMs = -1;
         _stopBlocked = false;
         _stopWriteStreak = 0;
         RequestDecisionReset();
@@ -671,19 +643,12 @@ public sealed class FanEngine : IDisposable
         _sensorUntrusted = false;
         _readbackErrors = 0;
         _correctionWriteStreak = 0;
-        _correctionRateStartMs = -1;
-        _correctionRateCount = 0;
         _timerFallback = false;
         _readbackGoodStreak = 0;
         _lastReadErrorMs = -1;
-        _slowPoll = false;
-        _slowPollMs = _syncOptions.EffectivePollMs;
-        _slowWindowStartMs = -1;
-        _slowWindowCount = 0;
         _dutyQuantumAsked = -1;
         _dutyQuantumRealised = -1;
         _dutyQuantumSuppressed = 0;
-        _nextBlindWriteMs = 0;
         _forceWrite = true;
         _blindWarned = false;
         _rpmHighLogged = 0;
@@ -714,7 +679,6 @@ public sealed class FanEngine : IDisposable
         _busGoodSinceMs = -1;
         _busBusyLogged = false;
         _lastSafeWriteMs = -1;
-        _stopBusHoldFailed = false;
         ResetStopJournal();
         _rpmStartGraceUntilMs = -1;
         _lastReclaimMs = -1;
@@ -918,12 +882,12 @@ public sealed class FanEngine : IDisposable
         _timerHighResolution = timer.HighResolution;
         long nextTemp = 0;
         long nextRpm = 0;
-        long nextPoll = 0;
+        long nextWrite = 0;
+        long nextReadback = 0;
         try
         {
             while (!_cts.IsCancellationRequested)
             {
-                PumpBusRelease();
                 EngineProfile profile = Volatile.Read(ref _profile);
                 long nowMs = _clock.ElapsedMilliseconds;
                 Interlocked.Exchange(ref _missedDeadlines, timer.MissedDeadlines);
@@ -942,24 +906,7 @@ public sealed class FanEngine : IDisposable
                 LeaveIdle();
                 bool holding = HoldActive();
                 ApplyHoldPriority(holding);
-                if (holding != _holdWasActive)
-                {
-                    long limit = nowMs + _syncOptions.EffectivePollMs;
-                    if (nextPoll > limit)
-                    {
-                        nextPoll = limit;
-                    }
-
-                    _holdWasActive = holding;
-                }
-
-                bool safety = _stopActive || _guard || SafeWriteActive();
-                if (safety && nowMs >= nextPoll)
-                {
-                    PollDuty(nowMs);
-                    nextPoll = NextDeadline(nextPoll, nowMs, PollIntervalMs());
-                }
-
+                _holdWasActive = holding;
                 if (nowMs >= nextTemp)
                 {
                     ReadTemperature(profile, nowMs);
@@ -974,29 +921,30 @@ public sealed class FanEngine : IDisposable
 
                 TrackRpmVisibility(nowMs);
                 TrackRotorStall(nowMs);
-
-                VerifyLevel(nowMs);
-                if (!safety && nowMs >= nextPoll)
+                if (nowMs >= nextReadback)
                 {
+                    nextReadback = NextDeadline(nextReadback, nowMs, LevelVerifyMs);
                     PollDuty(nowMs);
-                    nextPoll = NextDeadline(nextPoll, nowMs, PollIntervalMs());
+                    if (holding)
+                    {
+                        VerifyLevel(nowMs);
+                    }
                 }
 
-                _cycleIntervalMs = LoopIntervalMs(profile);
-                bool dirty = ControlDue(profile, nowMs);
-                if (dirty || nowMs - _lastPublishMs >= 1000)
+                if (nowMs >= nextWrite)
                 {
-                    if (dirty)
-                    {
-                        _cycleTarget = -1;
-                        _cycleWritten = -1;
-                        TrackHoldTemperatureAdvice(profile);
-                        Control(profile, nowMs);
-                    }
+                    nextWrite = NextDeadline(nextWrite, nowMs, WriteTickMs(profile));
+                    _cycleIntervalMs = WriteTickMs(profile);
+                    WriteTick(profile, nowMs);
+                }
 
+                if (InputsDirty(profile) || nowMs - _lastPublishMs >= PublishIntervalMs)
+                {
                     Publish(nowMs);
                     RecordCycle(profile);
                     _lastPublishMs = nowMs;
+                    Interlocked.Increment(ref _publications);
+                    Published?.Invoke();
                 }
 
                 LogSummary(nowMs);
@@ -1006,8 +954,8 @@ public sealed class FanEngine : IDisposable
                     _firstCycle.Set();
                 }
 
-                int waitMs = safety ? (int)Math.Max(0, nextPoll - _clock.ElapsedMilliseconds) : LoopIntervalMs(profile);
-                timer.Wait(waitMs, _cts.Token);
+                long waitMs = NextWakeMs(nowMs, nextTemp, nextRpm, nextWrite, nextReadback);
+                timer.Wait((int)waitMs, _cts.Token);
             }
         }
         catch (OperationCanceledException)
@@ -1021,9 +969,33 @@ public sealed class FanEngine : IDisposable
         }
         finally
         {
-            ReleaseStopBusHold();
-            PumpBusRelease();
             HandOver(WriteReasonHandover);
+        }
+    }
+
+    void WriteTick(EngineProfile profile, long nowMs)
+    {
+        _cycleTarget = -1;
+        _cycleWritten = -1;
+        TrackHoldTemperatureAdvice(profile);
+        Control(profile, nowMs);
+        if (_stopActive)
+        {
+            WriteStopZero(profile, nowMs, true);
+        }
+
+        if (_correctionPending)
+        {
+            bool counted = HoldActive();
+            _correctionPending = false;
+            if (counted)
+            {
+                long tickCorrections = Interlocked.Increment(ref _dutyCorrections);
+                if (tickCorrections <= CorrectionLogFirst || tickCorrections % CorrectionLogEvery == 0)
+                {
+                    _log.Info(L.F("коррекция скорости: с начала работы {0} мс, цель {1} ({2} %), прочитано {3} ({4} %), температура {5} °C, обороты {6}, коррекций {7}", "speed correction: uptime {0} ms, target {1} ({2} %), read {3} ({4} %), temperature {5} C, rpm {6}, corrections {7}", nowMs, _lastWritten, EngineProfile.PercentOfDuty(_lastWritten), _correctionPendingDuty, EngineProfile.PercentOfDuty(_correctionPendingDuty), _temp, _rpm, tickCorrections));
+                }
+            }
         }
     }
 
@@ -1225,50 +1197,9 @@ public sealed class FanEngine : IDisposable
         return _mode != FanMode.Auto && !_released && !_stopActive;
     }
 
-    bool ControlDue(EngineProfile profile, long nowMs)
-    {
-        if (InputsDirty(profile))
-        {
-            return true;
-        }
-
-        if (!PollingActive())
-        {
-            return true;
-        }
-
-        if (_stopActive || _stopExitAtMs >= 0 || _cycleTarget != _cycleWritten)
-        {
-            return true;
-        }
-
-        if (!_sensorUntrusted)
-        {
-            return false;
-        }
-
-        if (nowMs < _nextBlindWriteMs)
-        {
-            return false;
-        }
-
-        _nextBlindWriteMs = nowMs + Math.Max(profile.RewriteIntervalMs, EngineProfile.RewriteIntervalMin);
-        return true;
-    }
-
     bool SafeWriteActive()
     {
         return _released && _mode != FanMode.Auto;
-    }
-
-    int LoopIntervalMs(EngineProfile profile)
-    {
-        if (PollingActive() || SafeWriteActive() || _stopActive || _guard)
-        {
-            return PollIntervalMs();
-        }
-
-        return Math.Clamp(profile.RewriteIntervalMs, EngineProfile.RewriteIntervalMin, EngineProfile.RewriteIntervalMax);
     }
 
     int TemperatureIntervalMs(EngineProfile profile)
@@ -1278,11 +1209,6 @@ public sealed class FanEngine : IDisposable
 
     int RpmIntervalMs(EngineProfile profile)
     {
-        if (_stopActive && _model.HasTachometer)
-        {
-            return StopRpmPollMs;
-        }
-
         return Math.Max(profile.RpmPollMs, RpmPollMinMs);
     }
 
@@ -1311,35 +1237,27 @@ public sealed class FanEngine : IDisposable
         _log.Info(L.F("опрос температуры {0} мс при удержании скорости — защита и кривая реагируют медленнее, рекомендуется 850 мс или чаще", "temperature poll {0} ms while holding the speed — protection and the curve react slower, 850 ms or faster is recommended", interval));
     }
 
-    long RepeatGapMs()
+    static int WritePeriodMs(EngineProfile profile)
     {
-        if (_reclaimPeriodMs > 0)
-        {
-            return Math.Max(250, (long)Math.Round(_reclaimPeriodMs));
-        }
-
-        return RepeatWriteFallbackMs;
+        return Math.Clamp(profile.RewriteIntervalMs, EngineProfile.RewriteIntervalMin, EngineProfile.RewriteIntervalMax);
     }
 
-    int PollIntervalMs()
+    static int WriteTickMs(EngineProfile profile)
     {
-        if (_stopActive || _guard || SafeWriteActive())
-        {
-            return SafetyPollMs;
-        }
+        int period = WritePeriodMs(profile);
+        int slack = Math.Max(1, period * WriteGapSlackPercent / 100);
+        return Math.Max(EngineProfile.RewriteIntervalMin, period - slack);
+    }
 
-        if (!PollingActive() && !_stopActive && !_guard && !SafeWriteActive())
-        {
-            return ReadbackIntervalMs;
-        }
+    long WriteGapMs()
+    {
+        return Math.Max(1L, WriteTickMs(Volatile.Read(ref _profile)) / 2L);
+    }
 
-        if (_readbackErrors > 0)
-        {
-            int index = Math.Min(_readbackErrors - 1, ReadbackBackoffMs.Length - 1);
-            return ReadbackBackoffMs[index];
-        }
-
-        return _slowPoll ? _slowPollMs : _syncOptions.EffectivePollMs;
+    static long NextWakeMs(long nowMs, long nextTemp, long nextRpm, long nextWrite, long nextReadback)
+    {
+        long next = Math.Min(Math.Min(nextTemp, nextRpm), Math.Min(nextWrite, nextReadback));
+        return Math.Max(0, next - nowMs);
     }
 
     bool BusTimedOut()
@@ -1469,7 +1387,7 @@ public sealed class FanEngine : IDisposable
     {
         if (Recovering(nowMs))
         {
-            if (_lastGoodWriteMs < 0 || nowMs - _lastGoodWriteMs >= RepeatGapMs())
+            if (_lastGoodWriteMs < 0 || nowMs - _lastGoodWriteMs >= WriteGapMs())
             {
                 WriteDutyValue(RunawayRecoveryDuty, nowMs, WriteReasonRunaway, true);
             }
@@ -1552,7 +1470,6 @@ public sealed class FanEngine : IDisposable
     void PollDuty(long nowMs)
     {
         ObserveStopPoll(nowMs);
-        EvaluateSlowPoll(nowMs);
         int value = _hardware.ReadRegister(_model.DutyReg);
         if (value < 0)
         {
@@ -1561,7 +1478,7 @@ public sealed class FanEngine : IDisposable
                 long skips = Interlocked.Increment(ref _busSkips);
                 if (skips == 1 || skips % 100 == 0)
                 {
-                    _log.Info(L.F("движок: шина EC занята ({2}), опрос скорости 0x{0} пропущен, пропусков {1}", "engine: EC bus busy ({2}), speed poll of 0x{0} skipped, skips {1}", _model.DutyReg.ToString("X4"), skips, BusHolderText()));
+                    _log.Info(L.F("движок: шина EC занята другим процессом, опрос скорости 0x{0} пропущен, пропусков {1}", "engine: the EC bus is busy with another process, the speed poll of 0x{0} was skipped, skips {1}", _model.DutyReg.ToString("X4"), skips));
                 }
 
                 return;
@@ -1682,14 +1599,19 @@ public sealed class FanEngine : IDisposable
         }
 
         int target = _lastWritten;
-        bool tracking = _lastMatchMs >= 0 && nowMs - _lastMatchMs <= ReclaimWindowMs;
-        long gap = tracking ? _syncOptions.EffectivePollMs : RepeatGapMs();
-        if (target < 0 || (_lastGoodWriteMs >= 0 && nowMs - _lastGoodWriteMs < gap))
+        if (target < 0)
         {
             return;
         }
 
-        RegisterCorrectionAttempt(nowMs, tracking);
+        long gap = WriteGapMs();
+        if (_lastGoodWriteMs >= 0 && nowMs - _lastGoodWriteMs < gap)
+        {
+            _correctionPending = true;
+            _correctionPendingDuty = value;
+            return;
+        }
+
         if (!WriteDutyValue(target, nowMs, WriteReasonCorrection))
         {
             return;
@@ -2274,75 +2196,6 @@ public sealed class FanEngine : IDisposable
         }
     }
 
-    void RegisterCorrectionAttempt(long nowMs, bool tracking)
-    {
-        _slowWindowCount++;
-        if (!tracking)
-        {
-            return;
-        }
-
-        if (_correctionRateStartMs < 0 || nowMs - _correctionRateStartMs >= CorrectionRateWindowMs)
-        {
-            _correctionRateStartMs = nowMs;
-            _correctionRateCount = 0;
-        }
-
-        _correctionRateCount++;
-        if (_correctionRateCount <= CorrectionRateLimit)
-        {
-            return;
-        }
-
-        _correctionRateStartMs = nowMs;
-        _correctionRateCount = 0;
-        _slowWindowStartMs = nowMs;
-        if (_slowPoll)
-        {
-            _slowPollMs = Math.Min(_slowPollMs * 2, SyncOptions.PollMax);
-            return;
-        }
-
-        _slowPoll = true;
-        _slowPollMs = Math.Min(_syncOptions.EffectivePollMs * 2, SyncOptions.PollMax);
-        if (!_slowWarned)
-        {
-            _slowWarned = true;
-            _log.Error(L.F("движок: скорость меняется чаще пяти раз в секунду, опрос замедлен до {0} мс", "engine: the speed changes more than five times per second, poll slowed to {0} ms", _slowPollMs));
-        }
-    }
-
-    void EvaluateSlowPoll(long nowMs)
-    {
-        if (!_slowPoll)
-        {
-            return;
-        }
-
-        if (_slowWindowStartMs < 0)
-        {
-            _slowWindowStartMs = nowMs;
-            _slowWindowCount = 0;
-            return;
-        }
-
-        if (nowMs - _slowWindowStartMs < SlowRecoveryMs)
-        {
-            return;
-        }
-
-        if (_slowWindowCount <= SlowRecoveryLimit)
-        {
-            _slowPoll = false;
-            _slowPollMs = _syncOptions.EffectivePollMs;
-            _log.Info(L.F("движок: скорость стабильна, опрос возвращён к {0} мс", "engine: the speed is stable, poll restored to {0} ms", _slowPollMs));
-            return;
-        }
-
-        _slowWindowStartMs = nowMs;
-        _slowWindowCount = 0;
-    }
-
     void VerifyLevel(long nowMs)
     {
         if (_model.LevelReg == ModelRegisters.NoRegister)
@@ -2411,7 +2264,6 @@ public sealed class FanEngine : IDisposable
                     return;
                 }
 
-                ReleaseStopBusHold();
                 WriteSafeDuty(profile, nowMs);
                 return;
             }
@@ -2514,11 +2366,16 @@ public sealed class FanEngine : IDisposable
             {
                 ExitStop(profile, nowMs, "mode");
             }
-            else if (_temp >= stop!.TempC)
+            else if (SmoothedTemperature() >= stop!.TempC)
             {
                 ExitStop(profile, nowMs, "limit");
-                int first = StartDuty(profile, stop);
-                ApplyDuty(first, first, nowMs, WriteReasonStop);
+                int resume = ComputeTarget(profile, mode);
+                if (resume < 0)
+                {
+                    return;
+                }
+
+                ApplyDuty(resume, resume, nowMs);
                 return;
             }
             else
@@ -2530,27 +2387,9 @@ public sealed class FanEngine : IDisposable
 
         if (stopReady && SmoothedTemperature() <= stop!.TempC - stop.HystC)
         {
-            AcquireStopBusHold();
             EnterStop(profile, stop, nowMs);
-            WriteStopZero(profile, nowMs);
             LogStopHold(stop, nowMs);
             return;
-        }
-
-        if (_stopExitAtMs >= 0)
-        {
-            long holdElapsed = nowMs - _stopExitAtMs;
-            if (holdElapsed >= 0 && holdElapsed < StopHoldMs && stopReady && _rpm <= 0)
-            {
-                int hold = StartDuty(profile, stop!);
-                ApplyDuty(hold, hold, nowMs, WriteReasonStop);
-                return;
-            }
-
-            if (holdElapsed < 0 || holdElapsed >= StopHoldMs)
-            {
-                _stopExitAtMs = -1;
-            }
         }
 
         int target = ComputeTarget(profile, mode);
@@ -2708,11 +2547,6 @@ public sealed class FanEngine : IDisposable
             ? held
             : _temp >= HandOverCoolTempC || _temp < 0 ? MaxWriteDuty(profile) : 0));
         long nowMs = _clock.ElapsedMilliseconds;
-        if (_lastWritten == duty && _lastGoodWriteMs >= 0 && nowMs - _lastGoodWriteMs < RepeatGapMs())
-        {
-            return;
-        }
-
         bool written;
         lock (_writeSync)
         {
@@ -2753,14 +2587,10 @@ public sealed class FanEngine : IDisposable
             return;
         }
 
-        if (!_forceWrite && _lastWritten == safe && _lastGoodWriteMs >= 0)
+        if (!_forceWrite && _lastWritten == safe && _lastGoodWriteMs >= 0 && nowMs - _lastGoodWriteMs < WriteGapMs())
         {
-            long gap = _readbackDuty < 0 ? _syncOptions.EffectivePollMs : _readbackDuty == safe ? SafeWriteKeepaliveMs : 0;
-            if (nowMs - _lastGoodWriteMs < gap)
-            {
-                _cycleWritten = _lastWritten;
-                return;
-            }
+            _cycleWritten = _lastWritten;
+            return;
         }
 
         if (WriteDutyValue(safe, nowMs, WriteReasonKeepalive))
@@ -2779,7 +2609,7 @@ public sealed class FanEngine : IDisposable
         }
 
         int clamped = ClampDutyWrite(Math.Clamp(duty, EngineProfile.DutyMinFloor, EngineProfile.DutyMaxCeiling));
-        if (!_forceWrite && _lastWritten >= 0 && clamped == _lastWritten && nowMs - _lastGoodWriteMs < RepeatGapMs())
+        if (!_forceWrite && _lastWritten >= 0 && clamped == _lastWritten && nowMs - _lastGoodWriteMs < WriteGapMs())
         {
             _cycleWritten = clamped;
             return;
@@ -2845,7 +2675,7 @@ public sealed class FanEngine : IDisposable
             long skips = Interlocked.Increment(ref _busSkips);
             if (skips == 1 || skips % 100 == 0)
             {
-                _log.Info(L.F("движок: шина EC занята ({2}), запись скорости 0x{0} пропущена, пропусков {1}", "engine: EC bus busy ({2}), speed write of 0x{0} skipped, skips {1}", _model.DutyReg.ToString("X4"), skips, BusHolderText()));
+                _log.Info(L.F("движок: шина EC занята другим процессом, запись скорости 0x{0} пропущена, пропусков {1}", "engine: the EC bus is busy with another process, the speed write of 0x{0} was skipped, skips {1}", _model.DutyReg.ToString("X4"), skips));
             }
 
             return false;
@@ -2976,7 +2806,6 @@ public sealed class FanEngine : IDisposable
 
     void EnterGuard(EngineProfile profile, bool hardRelease)
     {
-        ReleaseStopBusHold();
         if (_guard)
         {
             _hardRelease |= hardRelease;
@@ -3062,23 +2891,6 @@ public sealed class FanEngine : IDisposable
         return stop != null && stop.Enabled ? stop.TempC : -1;
     }
 
-    int StartDuty(EngineProfile profile, EngineProfile.FanStopSettings stop)
-    {
-        int min = Math.Max(EngineProfile.FanStopDutyMin, MinWriteDuty(profile));
-        int max = Math.Max(min, MaxWriteDuty(profile));
-        return Math.Clamp(stop.StartDuty, min, max);
-    }
-
-    int SafeStopDuty(EngineProfile profile)
-    {
-        int min = MinWriteDuty(profile);
-        int max = Math.Max(min, MaxWriteDuty(profile));
-        int value = Math.Max(_lastNonZeroDuty, profile.MinDuty);
-        value = Math.Max(value, _model.MinDuty);
-        value = Math.Clamp(value, min, max);
-        return Math.Clamp(value, EngineProfile.DutyMinFloor, EngineProfile.DutyMaxCeiling);
-    }
-
     bool StopStillApplies(EngineProfile profile)
     {
         EngineProfile.FanStopSettings? stop = profile.FanStop;
@@ -3104,13 +2916,6 @@ public sealed class FanEngine : IDisposable
 
         _stopLimitTemp = stop.TempC;
         return true;
-    }
-
-    string BusHolderText()
-    {
-        return _hardware is IBusHoldable holder && (holder.HoldIsOurs || holder.BusReleasePending)
-            ? L.T("держатель: этот процесс", "holder: this process")
-            : L.T("держатель: чужой", "holder: other process");
     }
 
     void MarkBusBusy(long nowMs)
@@ -3158,63 +2963,12 @@ public sealed class FanEngine : IDisposable
         _log.Info(L.T("движок: шина EC снова доступна, обычная запись восстановлена", "engine: the EC bus is reachable again, regular writing is restored"));
     }
 
-    void AcquireStopBusHold()
-    {
-        if (_stopBusHeld || _stopBusHoldFailed)
-        {
-            return;
-        }
-
-        if (_hardware is not IBusHoldable bus)
-        {
-            _stopBusHoldFailed = true;
-            return;
-        }
-
-        if (bus.HoldBus(StopBusHoldTimeoutMs))
-        {
-            _stopBusHeld = true;
-            _log.Info(L.T("остановка: шина EC удержана", "stop: EC bus held"));
-            return;
-        }
-
-        _stopBusHoldFailed = true;
-        _log.Error(L.T("остановка: шина EC занята другим процессом", "stop: EC bus is held by another process"));
-    }
-
-    void PumpBusRelease()
-    {
-        if (_hardware is IBusHoldable bus)
-        {
-            bus.PumpBusRelease();
-        }
-    }
-
-    void ReleaseStopBusHold()
-    {
-        bool held = _stopBusHeld;
-        _stopBusHeld = false;
-        _stopBusHoldFailed = false;
-        if (!held)
-        {
-            return;
-        }
-
-        if (_hardware is IBusHoldable bus)
-        {
-            bus.ReleaseHold();
-        }
-
-        _log.Info(L.T("остановка: шина EC освобождена", "stop: EC bus released"));
-    }
-
     void EnterStop(EngineProfile profile, EngineProfile.FanStopSettings stop, long nowMs)
     {
         _stopActive = true;
         _stopEnteredMs = nowMs;
         _stopRpmMax = -1;
         _stopRpmSamples = 0;
-        _stopExitAtMs = -1;
         _stopWriteStreak = 0;
         _lastStopLogMs = -1;
         _stopLimitTemp = stop.TempC;
@@ -3250,7 +3004,6 @@ public sealed class FanEngine : IDisposable
         _stopEnteredMs = -1;
         _stopRpmMax = -1;
         _stopRpmSamples = 0;
-        ReleaseStopBusHold();
         switch (reason)
         {
             case "limit":
@@ -3267,7 +3020,6 @@ public sealed class FanEngine : IDisposable
                 break;
         }
 
-        _stopExitAtMs = reason == "limit" ? nowMs : -1;
         RequestDecisionReset();
         int limit = profile.FanStop != null ? profile.FanStop.TempC : -1;
         _log.Info("стоп: stop=0 temp=" + _temp + " limit=" + limit + " reason=" + reason);
@@ -3282,7 +3034,7 @@ public sealed class FanEngine : IDisposable
             return true;
         }
 
-        if (!immediate && !_forceWrite && _lastWritten == 0 && _lastGoodWriteMs >= 0 && nowMs - _lastGoodWriteMs < RepeatGapMs())
+        if (!immediate && !_forceWrite && _lastWritten == 0 && _lastGoodWriteMs >= 0 && nowMs - _lastGoodWriteMs < WriteGapMs())
         {
             _cycleWritten = 0;
             return true;
@@ -3314,6 +3066,17 @@ public sealed class FanEngine : IDisposable
             }
 
             return true;
+        }
+
+        if (_hardware is IBusContention busy && busy.LastWriteBusTimeout)
+        {
+            long skips = Interlocked.Increment(ref _busSkips);
+            if (skips == 1 || skips % 100 == 0)
+            {
+                _log.Info(L.F("стоп: шина EC занята другим процессом, запись нулевой скорости 0x{0} пропущена, пропусков {1}", "stop: the EC bus is busy with another process, the zero speed write to 0x{0} was skipped, skips {1}", _model.DutyReg.ToString("X4"), skips));
+            }
+
+            return false;
         }
 
         _writeFailures++;

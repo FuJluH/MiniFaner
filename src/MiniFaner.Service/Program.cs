@@ -1,6 +1,8 @@
 using System.Text;
 using MiniFaner.Core.Config;
 using MiniFaner.Core.Diagnostics;
+using MiniFaner.Core.Hosting;
+using MiniFaner.Core.Localization;
 using MiniFaner.Core.Setup;
 
 namespace MiniFaner.Service;
@@ -67,6 +69,9 @@ internal static class Program
             case "--status":
             case "status":
                 return ServiceInstaller.Status();
+            case "--verify-model":
+            case "verify-model":
+                return ForgetModelVerification();
             case "--stop-sync":
             case "stop-sync":
                 return StopSyncMode.Run(args);
@@ -119,6 +124,18 @@ internal static class Program
         return string.Empty;
     }
 
+    static int ForgetModelVerification()
+    {
+        if (!ModelVerificationCache.Clear(AppPaths.ModelVerifyFile))
+        {
+            Console.WriteLine(L.T("Не удалось удалить кэш проверки модели: " + AppPaths.ModelVerifyFile, "The model check cache could not be deleted: " + AppPaths.ModelVerifyFile));
+            return 1;
+        }
+
+        Console.WriteLine(L.T("Кэш проверки модели сброшен, проверка повторится при следующем запуске службы", "The model check cache is cleared, verification repeats on the next service start"));
+        return 0;
+    }
+
     static void PrintHelp()
     {
         Console.WriteLine("MiniFaner: служба управления вентилятором (FIREBAT AM02 / GMKtec M5 Plus)");
@@ -131,6 +148,7 @@ internal static class Program
         Console.WriteLine("  --stop        остановить службу");
         Console.WriteLine("  --status      показать состояние службы");
         Console.WriteLine("  --console     запустить управление в консоли без службы");
+        Console.WriteLine("  --verify-model  сбросить кэш проверки модели, проверка повторится при следующем запуске");
         Console.WriteLine("  --stop-sync [секунды]  диагностика остановки без движка (--poll 25, --model am02|m5plus)");
         Console.WriteLine("  --selfcheck   самопроверка без оборудования, код возврата 0 при успехе");
         Console.WriteLine("  --help        эта справка");

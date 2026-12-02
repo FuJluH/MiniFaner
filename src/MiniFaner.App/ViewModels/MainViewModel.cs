@@ -455,6 +455,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         get => DutyPercent.ToPercent(_manualDuty, _modelMaxDuty);
         set
         {
+            if (value == DutyPercent.ToPercent(_manualDuty, _modelMaxDuty))
+            {
+                return;
+            }
+
             int ceiling = DutyPercent.Ceiling(_modelMaxDuty);
             int clamped = Math.Clamp(DutyPercent.ToDuty(value, _modelMaxDuty), DutyPercent.MinimumDuty, ceiling);
             if (SetProperty(ref _manualDuty, clamped))
@@ -477,11 +482,17 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         get => _selectedProfile;
         set
         {
-            if (SetProperty(ref _selectedProfile, value) && value != null)
+            string? previous = _selectedProfile?.Name;
+            if (!SetProperty(ref _selectedProfile, value) || value == null)
+            {
+                return;
+            }
+
+            _activeGuardText = value.GuardTemp + " °C";
+            RaisePropertyChanged(nameof(TempSub));
+            if (!string.Equals(previous, value.Name, StringComparison.OrdinalIgnoreCase))
             {
                 Draft.Load(value, _modelMaxDuty);
-                _activeGuardText = value.GuardTemp + " °C";
-                RaisePropertyChanged(nameof(TempSub));
             }
         }
     }
@@ -674,10 +685,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         IpcResponse? profiles = await _bridge.ListProfilesAsync();
         if (profiles?.Profiles != null)
         {
-            string? wanted = SelectedProfile?.Name;
+            string? wanted = _state.Profile;
             if (string.IsNullOrWhiteSpace(wanted))
             {
-                wanted = _state.Profile;
+                wanted = SelectedProfile?.Name;
             }
 
             Profiles.Clear();

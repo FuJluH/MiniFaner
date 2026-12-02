@@ -1,6 +1,6 @@
 # MiniFaner
 
-**MiniFaner 1.0.1** controls the fan of the **FIREBAT AM02** and **GMKtec M5 Plus** laptops under Windows 10/11 x64. The `MiniFanerSvc` service keeps controlling the fan after the window is closed, and the `MiniFaner.exe` interface shows telemetry and changes settings.
+**MiniFaner 1.0.2** controls the fan of the **FIREBAT AM02** and **GMKtec M5 Plus** laptops under Windows 10/11 x64. The `MiniFanerSvc` service keeps controlling the fan after the window is closed, and the `MiniFaner.exe` interface shows telemetry and changes settings.
 
 Full guide — [docs/UserGuide.en.md](docs/UserGuide.en.md); Russian version — [README.md](README.md) and [docs/UserGuide.ru.md](docs/UserGuide.ru.md). Sources and releases — [github.com/FuJluH/MiniFaner](https://github.com/FuJluH/MiniFaner).
 
@@ -33,13 +33,13 @@ Full guide — [docs/UserGuide.en.md](docs/UserGuide.en.md); Russian version —
 
 ## Installation
 
-Release 1.0.1 contains `MiniFanerSetup-1.0.1.exe` (the installer) and `MiniFaner-1.0.1.zip` (the portable archive).
+Release 1.0.2 contains `MiniFanerSetup-1.0.2.exe` (the installer) and `MiniFaner-1.0.2.zip` (the portable archive).
 
 ### Installer
 
 The recommended way. A wizard with a Russian or English interface, the license, a folder choice and tasks; administrator rights are required. The files are Authenticode signed, and SmartScreen may warn until the certificate gains reputation.
 
-1. Run `MiniFanerSetup-1.0.1.exe`, confirm UAC, choose the language and the folder (`C:\Program Files\MiniFaner` by default).
+1. Run `MiniFanerSetup-1.0.2.exe`, confirm UAC, choose the language and the folder (`C:\Program Files\MiniFaner` by default).
 2. Tick "Install PawnIO 2.2.0 if it is missing" when the driver is absent: without consent the installer does not install it and stops the installation with an explanation.
 3. Click "Install": the installer closes the interface, stops and removes the previous service, copies the files, creates the shortcuts and registers the service with a delayed automatic start and restart on failure.
 4. Leave "Run MiniFaner" ticked: the interface opens without a second UAC prompt and shows "Service connected".
@@ -50,7 +50,7 @@ On removal the uninstaller closes the interface, stops and removes the service, 
 
 ### Portable archive
 
-1. Unpack `MiniFaner-1.0.1.zip` completely into any local folder and run `MiniFaner.exe`.
+1. Unpack `MiniFaner-1.0.2.zip` completely into any local folder and run `MiniFaner.exe`.
 2. Click "Install service" on the **Overview** tab or in **Settings → Service** and confirm UAC. The service is always registered in `%ProgramFiles%\MiniFaner`; it is not installed from user folders.
 3. Wait for "Service connected". If "Unsupported machine" is shown, close MiniFaner, run `MiniFaner.exe --debug` and calibrate.
 
@@ -82,13 +82,13 @@ The package ships three profiles: **Quiet**, **Balanced** and **Maximum** (in th
 - "On guard": **Auto** hands control to the firmware; **Fixed** holds the "Guard speed" (10..100 %) until the temperature drops.
 - At **95 °C** control is always handed to the firmware, even in the fixed variant.
 
-Fan stop is available in Curve mode only: threshold 30..70 °C, hysteresis 2..5 °C, start speed 11..33 %. After the guard, stopping is allowed only below 80 °C. The "Quiet" profile ships with the stop enabled at 65 °C, in "Balanced" and "Maximum" it is off, and in manual mode it does not apply.
+Fan stop is available in Curve mode only: threshold 30..70 °C, hysteresis 2..10 °C (8 °C by default). After the guard, stopping is allowed only below 80 °C. The "Quiet" profile ships with the stop enabled at 65 °C, in "Balanced" and "Maximum" it is off, and in manual mode it does not apply.
 
 ## Speed hold
 
-The firmware periodically restores its own speed, so the service does not write the value once but holds the target: a mismatch is corrected immediately and a target change applies without delay. The hold is on by default and is disabled with the `sync.enabled` key in `config.json`.
+The firmware periodically restores its own speed, so the service rewrites the target once per tick, about once a second: the firmware does not take the fan back and the controller sees about three accesses per second. The hold is on by default and is disabled with the `sync.enabled` key in `config.json`.
 
-- If the read-back is untrusted (three failed reads in a row), the target is rewritten every 900 ms so the firmware does not take the fan back; the hold returns after five successful reads.
+- If the read-back is untrusted (three failed reads in a row), the target is still rewritten on every tick so the firmware does not take the fan back; the hold returns after five successful reads. The duty is read back once every 5 s and serves only as a control-loss detector.
 - If the temperature is untrusted, the safe speed 180 (100 %) is written immediately and the stop is cancelled; the profile target returns once communication is restored.
 - If the rpm does not match the written speed, the event goes to the log; control returns to the firmware only when the rpm stays below 60 % of the expected value for more than three seconds or arrives as zero twice. Three failed writes in a row return the Auto mode.
 
@@ -132,7 +132,7 @@ Service:
 ```
 MiniFanerSvc.exe --install [--target "<folder>"] [--accept-pawnio]
 MiniFanerSvc.exe --uninstall | --start | --stop | --status
-MiniFanerSvc.exe --console | --selfcheck | --help
+MiniFanerSvc.exe --console | --selfcheck | --verify-model | --help
 ```
 
 Interface:
@@ -146,9 +146,9 @@ MiniFaner.exe --start-service | --stop-service
 Installer (Inno Setup) and removal:
 
 ```
-MiniFanerSetup-1.0.1.exe                          installation wizard
-MiniFanerSetup-1.0.1.exe /VERYSILENT /DIR="<folder>" /TASKS="desktopicon,pawnio"
-MiniFanerSetup-1.0.1.exe /VERYSILENT /TASKS=""    no desktop icon and no PawnIO consent
+MiniFanerSetup-1.0.2.exe                          installation wizard
+MiniFanerSetup-1.0.2.exe /VERYSILENT /DIR="<folder>" /TASKS="desktopicon,pawnio"
+MiniFanerSetup-1.0.2.exe /VERYSILENT /TASKS=""    no desktop icon and no PawnIO consent
 unins000.exe /VERYSILENT                          removal, data is kept
 unins000.exe /VERYSILENT /REMOVEDATA              removal together with %ProgramData%\MiniFaner
 ```

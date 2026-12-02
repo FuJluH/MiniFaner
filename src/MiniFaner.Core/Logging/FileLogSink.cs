@@ -1,10 +1,12 @@
 using System.Collections.Concurrent;
 using System.Text;
+using MiniFaner.Core.Localization;
 
 namespace MiniFaner.Core.Logging;
 
 public sealed class FileLogSink : ILogSink, IDisposable
 {
+    const int MaxQueuedLines = 20000;
     readonly string _path;
     readonly long _maxBytes;
     readonly int _maxFiles;
@@ -12,21 +14,32 @@ public sealed class FileLogSink : ILogSink, IDisposable
     readonly AutoResetEvent _signal = new(false);
     readonly Thread _thread;
     readonly object _stateLock = new();
+    readonly bool _writerStarted;
     volatile bool _disposed;
     StreamWriter? _writer;
     long _written;
+    long _dropped;
 
     public FileLogSink(string path, long maxBytes = 2 * 1024 * 1024, int maxFiles = 3)
+        : this(path, maxBytes, maxFiles, true)
+    {
+    }
+
+    internal FileLogSink(string path, long maxBytes, int maxFiles, bool startWriter)
     {
         _path = path;
         _maxBytes = maxBytes;
         _maxFiles = maxFiles;
+        _writerStarted = startWriter;
         _thread = new Thread(Loop)
         {
             IsBackground = true,
             Name = "minifaner-log",
         };
-        _thread.Start();
+        if (startWriter)
+        {
+            _thread.Start();
+        }
     }
 
     public LogLevel Level { get; set; } = LogLevel.Info;
@@ -36,6 +49,10 @@ public sealed class FileLogSink : ILogSink, IDisposable
         return Level != LogLevel.Off && level <= Level;
     }
 
+    internal int QueuedLines => _queue.Count;
+
+    internal long DroppedLines => Interlocked.Read(ref _dropped);
+
     public void Write(LogLevel level, string message)
     {
         if (_disposed || !IsEnabled(level))
@@ -43,12 +60,14 @@ public sealed class FileLogSink : ILogSink, IDisposable
             return;
         }
 
-        string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " [" + Tag(level) + "] " + message;
-        _queue.Enqueue(line);
-        if (_queue.Count >= 64)
+        if (_queue.Count >= MaxQueuedLines)
         {
-            _signal.Set();
+            Interlocked.Increment(ref _dropped);
+            return;
         }
+
+        _queue.Enqueue(Format(level, message));
+        _signal.Set();
     }
 
     public void Flush()
@@ -58,6 +77,11 @@ public sealed class FileLogSink : ILogSink, IDisposable
         {
             Thread.Sleep(10);
         }
+    }
+
+    static string Format(LogLevel level, string message)
+    {
+        return DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " [" + Tag(level) + "] " + message;
     }
 
     static string Tag(LogLevel level)
@@ -77,7 +101,7 @@ public sealed class FileLogSink : ILogSink, IDisposable
     {
         while (!_disposed)
         {
-            _signal.WaitOne(200);
+            _signal.WaitOne();
             Drain();
         }
 
@@ -86,7 +110,7 @@ public sealed class FileLogSink : ILogSink, IDisposable
 
     void Drain()
     {
-        if (_queue.IsEmpty)
+        if (_queue.IsEmpty && Interlocked.Read(ref _dropped) == 0)
         {
             return;
         }
@@ -95,6 +119,12 @@ public sealed class FileLogSink : ILogSink, IDisposable
         while (_queue.TryDequeue(out string? line))
         {
             builder.AppendLine(line);
+        }
+
+        long dropped = Interlocked.Exchange(ref _dropped, 0);
+        if (dropped > 0)
+        {
+            builder.AppendLine(Format(LogLevel.Error, L.F("очередь журнала переполнена: пропущено строк {0}", "log queue overflow: {0} lines dropped", dropped)));
         }
 
         lock (_stateLock)
@@ -186,18 +216,39 @@ public sealed class FileLogSink : ILogSink, IDisposable
 
         _disposed = true;
         _signal.Set();
-        bool stopped;
-        try
+        bool stopped = true;
+        if (_writerStarted)
         {
-            stopped = _thread.Join(2000);
-        }
-        catch
-        {
-            stopped = false;
+            try
+            {
+                stopped = _thread.Join(2000);
+            }
+            catch
+            {
+                stopped = false;
+            }
         }
 
         lock (_stateLock)
         {
+            try
+            {
+                long dropped = Interlocked.Exchange(ref _dropped, 0);
+                if (dropped > 0)
+                {
+                    EnsureWriter();
+                    if (_writer != null)
+                    {
+                        _writer.WriteLine(Format(LogLevel.Error, L.F("очередь журнала переполнена: пропущено строк {0}", "log queue overflow: {0} lines dropped", dropped)));
+                        _writer.Flush();
+                    }
+                }
+            }
+            catch
+            {
+                _writer = null;
+            }
+
             _writer?.Dispose();
             _writer = null;
         }

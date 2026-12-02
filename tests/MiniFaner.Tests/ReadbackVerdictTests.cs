@@ -21,7 +21,7 @@ public sealed class ReadbackVerdictTests
         int from = ec.Writes.Count;
         engine.SetManualDuty(150);
         Assert.True(WaitUntil(() => ec.LastWrittenDuty == 150, 3000));
-        Assert.True(WaitUntil(() => engine.DutyCorrections >= 1, 6000));
+        Assert.True(WaitUntil(() => engine.ReadbackChecks >= 1, 8000), "проверок " + engine.ReadbackChecks);
         Assert.True(WaitUntil(() => engine.ReadbackVerdict == "live", 4000));
         Assert.Equal(FanMode.Manual, engine.Mode);
         Assert.Equal("poll", engine.HoldMode);
@@ -116,7 +116,7 @@ public sealed class ReadbackVerdictTests
         int from = ec.Writes.Count;
         Thread.Sleep(3000);
         int writes = DutyWrites(ec, from).Count;
-        Assert.True(writes >= 12, "записей " + writes + " за 3 с");
+        Assert.InRange(writes, 2, 6);
         Assert.Equal("poll", engine.HoldMode);
         Assert.False(engine.TimerFallback);
         Assert.Equal(0, log.CountEither("опрос замедлен", "poll slowed"));
@@ -234,14 +234,14 @@ public sealed class ReadbackVerdictTests
         Assert.True(WaitUntil(() => hardware.WriteCount > 0));
         engine.SetMode(FanMode.Manual);
         engine.SetManualDuty(150);
-        Assert.True(WaitUntil(() => engine.SensorUntrusted, 4000));
+        Assert.True(WaitUntil(() => engine.SensorUntrusted, 20000), "недостоверность не отмечена");
         int from = hardware.DutyWrites;
         Thread.Sleep(2500);
         int writes = hardware.DutyWrites - from;
         Assert.InRange(writes, 1, 4);
         Assert.Equal(150, hardware.LastWritten);
         Assert.Equal(FanMode.Manual, engine.Mode);
-        Assert.Equal(1, log.CountEither("переписывается вслепую", "rewritten blindly"));
+        Assert.Equal(1, log.CountEither("три подряд неудачных чтения", "three consecutive speed read failures"));
     }
 
     [Fact]
@@ -359,7 +359,7 @@ public sealed class ReadbackVerdictTests
     [Fact]
     public void FirmwareValueOneBelowTheTargetIsLearnedWithoutCorrectionStorm()
     {
-        using FakeEc ec = new() { FirmwareDuty = 149 };
+        using FakeEc ec = new() { FirmwareDuty = 149, FirmwareRewriteMs = 300 };
         ec.Temp = 50;
         CountingLog log = new();
         using FanEngine engine = new(ec, ModelCatalog.CreateAm02(), log, EngineLimits.Default, HoldProfile(), new SyncOptions());
@@ -368,7 +368,7 @@ public sealed class ReadbackVerdictTests
         engine.SetMode(FanMode.Manual);
         engine.SetManualDuty(150);
         Assert.True(WaitUntil(() => ec.LastWrittenDuty == 150, 3000));
-        Assert.True(WaitUntil(() => engine.DutyQuantum == -1, 6000), "quantum timeout");
+        Assert.True(WaitUntil(() => engine.DutyQuantum == -1, 9000), "quantum timeout");
         long corrections = engine.DutyCorrections;
         int from = ec.Writes.Count;
         Thread.Sleep(6000);
@@ -385,7 +385,7 @@ public sealed class ReadbackVerdictTests
     {
         EngineProfile profile = EngineProfile.CreateBuiltin("quiet", 180);
         profile.FanStop.Enabled = false;
-        profile.RewriteIntervalMs = 100;
+        profile.RewriteIntervalMs = 1000;
         profile.TempPollMs = 250;
         profile.RpmPollMs = 1000;
         profile.TempSmoothingSamples = 0;
